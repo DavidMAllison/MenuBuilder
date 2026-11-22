@@ -767,7 +767,7 @@ _GENERIC_REASON_SIGNALS = (
     "too much", "too many", "had a lot of", "sick of", "tired of",
     "low effort", "not too hard", "quick and easy",
     "something different", "haven't tried", "never had",
-    "change of pace", "switch it up", "more variety", "what we've got",
+    "change of pace", "switch it up", "mix it up", "more variety", "what we've got",
 )
 
 # Single words that are filler, not dish content, once generic phrases and
@@ -777,6 +777,7 @@ _DISH_GATE_STOPWORDS = frozenset((
     "week", "weeks", "day", "days", "please", "want", "swap", "force",
     "recipe", "meal", "dinner", "instead", "use", "with", "some", "our",
     "had", "have", "lets", "prefer", "idea", "ideas", "new", "let",
+    "one", "night", "nights", "also", "maybe",
     *DAY_NAME_MAP.keys(),
 ))
 
@@ -793,19 +794,28 @@ def _text_names_specific_dish(text: str) -> bool:
     human-paced SMS exchange; silently ignoring a named dish is the bug
     this exists to prevent.
     """
+    return bool(_dish_words(text))
+
+
+def _dish_words(text: str, keep_proteins: bool = False) -> list:
+    """Content words of `text` that could name a dish, after dropping generic
+    phrases and filler. The gate also drops bare protein-family keywords
+    ("too much chicken" names no dish); the matcher's keyword prefilter keeps
+    them (keep_proteins=True) so "red curry shrimp" still finds the shrimp."""
     t = re.sub(r"[^a-z\s']", " ", (text or "").strip().lower())
     if not t:
-        return False
+        return []
     for sig in _GENERIC_REASON_SIGNALS:
         t = t.replace(sig, " ")
-    for kw, _ in _REASON_PROTEIN_MAP:
-        t = t.replace(kw, " ")
+    if not keep_proteins:
+        for kw, _ in _REASON_PROTEIN_MAP:
+            t = t.replace(kw, " ")
     # Deliberately split on apostrophes (not [a-z']) rather than trying to
     # normalize contractions to match the stopword list's apostrophe-free
     # spellings -- "we've" -> "we"/"ve", both under the 3-char floor and
     # dropped, same net effect with less to keep in sync.
     words = re.findall(r"[a-z]{3,}", t)
-    return any(w not in _DISH_GATE_STOPWORDS for w in words)
+    return [w for w in words if w not in _DISH_GATE_STOPWORDS]
 
 
 # Category keywords for plan-wide tally (e.g. pasta-heavy detection)
@@ -1157,19 +1167,23 @@ def _reconcile_eating_out(activity: dict) -> list:
     return changed
 
 
-def _resolve_dish_boost_names(direction_text: str, candidates: list) -> Optional[list]:
+def _resolve_named_dishes(direction_text: str, candidates: list) -> Optional[list]:
     """
-    Ask Haiku which real recipe titles match specific dish/protein/cut
-    mentions in `direction_text` (e.g. "pork belly, country ribs, chicken").
-    Searches the full recipe collection, not just this week's scored
-    candidate pool, since matches are often never-cooked ideas that
-    wouldn't otherwise be ranked highly enough to appear there -- mirrors
-    why the cuisine never-cooked splice in _select_meals() re-scans
-    _load_metadata() separately instead of trusting `candidates`.
+    Ask the model which real recipe titles are the dishes named in
+    `direction_text` ("mix it up, with red curry pasta one night") -- one best
+    match per named dish, best-first. _select_meals() puts each on its own
+    night. Searches the full recipe collection, not just this week's scored
+    candidate pool, since matches are often never-cooked ideas that wouldn't
+    otherwise rank highly enough to appear there.
 
-    Returns matching titles (order is not meaningful here -- the caller
-    uses this as a pool-wide boost set, not a single ranked pick) or None
-    if nothing specific was named, nothing matched, or the call failed.
+    The prompt is capped at 150 titles, so titles sharing a word with the
+    direction go first: a random 150 of ~335 left Thai Red Curry Noodles out
+    of the list 3 runs in 4 and the model matched Red Curry Shrimp instead
+    (Nov 22 2026). Pasta-family words expand to each other ("pasta" finds
+    "noodles").
+
+    Returns matching titles, or None if nothing specific was named, nothing
+    matched, or the call failed.
     """
     if not direction_text or not _text_names_specific_dish(direction_text):
         return None
@@ -1184,12 +1198,21 @@ def _resolve_dish_boost_names(direction_text: str, candidates: list) -> Optional
         and not any(h in name.lower() for h in HIATUS_PROTEINS)
     ]
     random.shuffle(eligible_names)
-    # Prioritize names already in this week's candidate pool, then everything
-    # else, capped so the prompt stays a reasonable size (mirrors _claude_swap's
-    # 50+50 split for the same reason).
-    pool_first = [n for n in eligible_names if n in pool_names][:75]
-    other = [n for n in eligible_names if n not in pool_names][:75]
-    return _match_named_dishes(direction_text, pool_first + other)
+
+    words = set(_dish_words(direction_text, keep_proteins=True))
+    for kws in _CATEGORY_KEYWORDS.values():
+        if any(k in w or w in k for w in words for k in kws):
+            words.update(kws)
+    keyword_hits = [
+        n for n in eligible_names
+        if any(t.startswith(w) for w in words for t in re.findall(r"[a-z]+", n.lower()))
+    ][:100]
+    # Fill the rest of the 150 with this week's pool first, then everything
+    # else (mirrors _claude_swap's 50+50 split for the same reason).
+    rest = [n for n in eligible_names if n not in keyword_hits]
+    rest = [n for n in rest if n in pool_names] + [n for n in rest if n not in pool_names]
+    names = keyword_hits + rest[:150 - len(keyword_hits)]
+    return _match_named_dishes(direction_text, names, best_per_dish=True)
 
 
 def _select_meals(
@@ -1197,11 +1220,12 @@ def _select_meals(
     quick_days: list,
     cuisine_direction: Optional[str],
     eating_out_days: Optional[list] = None,
-    dish_boost_names: Optional[list] = None,
+    named_dishes: Optional[list] = None,
     home_dishes: Optional[dict] = None,
 ) -> tuple[dict, list]:
     """Returns (selected_meals, queue_recipe_names_placed). home_dishes
-    ({day: name}, from _resolve_home_dishes) are nights already decided."""
+    ({day: name}, from _resolve_home_dishes) are nights already decided.
+    named_dishes (from _resolve_named_dishes) each get a night of their own."""
     pool = list(candidates)
     eating_out_set = set(eating_out_days or [])
 
@@ -1242,53 +1266,6 @@ def _select_meals(
                 })
         random.shuffle(new_matches)
         pool[:0] = new_matches
-
-    # Boost recipes matching specific dishes/proteins named in the request
-    # (e.g. "pork belly, country ribs, chicken") -- mirrors the cuisine splice
-    # above but keyed off dish_boost_names resolved by the caller via Haiku
-    # (_resolve_dish_boost_names). This is a pool-wide boost, not a per-day
-    # guarantee -- exact placement is what swap_meal()'s dish matching is for.
-    dish_boost_set = {n.lower() for n in (dish_boost_names or [])}
-    if dish_boost_set:
-        new_dish_matches = []
-        for name, meta in recipes.items():
-            if (
-                name.lower() in dish_boost_set
-                and meta.get("times_cooked", 0) == 0
-                and meta.get("status") not in ("disliked", "ignored")
-                and not meta.get("recommend_hold")
-                and not meta.get("needs_review")
-                and str(meta.get("meal_type", "")).strip().lower() != "lunch"
-                and not any(c["name"] == name for c in pool)
-            ):
-                minutes = _parse_minutes(meta.get("time", ""))
-                new_dish_matches.append({
-                    "name": name,
-                    "cuisine": resolve_cuisine(meta, default=""),
-                    "health": meta.get("health", "Moderate"),
-                    "protein": _get_protein(name),
-                    "minutes": minutes,
-                    "time_str": meta.get("time", ""),
-                    "is_quick": (minutes <= QUICK_THRESHOLD or meta.get("cooking_method") == "slow_cooker")
-                                and not is_quick_blocked(meta),
-                    "meal_type": meta.get("meal_type", "Weeknight"),
-                    "times_cooked": 0,
-                    "score": cs.candidate_score({"health": meta.get("health", "Moderate"),
-                                                 "age_weeks": cs.AGE_CAP_WEEKS}),
-                })
-        random.shuffle(new_dish_matches)
-        pool[:0] = new_dish_matches
-
-        # Explicit re-sort (unlike the cuisine splice above, which relies on
-        # splice order alone): if both splices fire, whichever ran last would
-        # otherwise silently bury the other at the pool's true front. This
-        # makes precedence deterministic: dish match > cuisine match > score.
-        c_lower = (cuisine_direction or "").lower()
-        pool.sort(key=lambda c: (
-            0 if c["name"].lower() in dish_boost_set else 1,
-            0 if _direction_matches_cuisine(c.get("cuisine", ""), c_lower) else 1,
-            c["score"],
-        ))
 
     cuisine_slots = _parse_cuisine_slots(cuisine_direction or "")
     quick_set = {d.lower() for d in quick_days}
@@ -1354,14 +1331,42 @@ def _select_meals(
         if not entry.get("day", ""):
             _try_place_queue_entry(entry, DAYS_ORDER)
 
+    # Dishes the direction names ("red curry pasta one night") each get a
+    # night, after the queue and before random picks. A pool-wide boost used
+    # to stand in for this and let a near-miss (Red Curry Shrimp) take the
+    # night. Weekend-only dishes go on Sat/Sun; a slow dish skips quick nights.
+    for name in named_dishes or []:
+        meta = recipes.get(name)
+        if not meta or name in selected.values():
+            continue
+        minutes = _parse_minutes(meta.get("time", ""))
+        is_quick = ((minutes <= QUICK_THRESHOLD or meta.get("cooking_method") == "slow_cooker")
+                    and not is_quick_blocked(meta))
+        open_days = [d for d in DAYS_ORDER if d not in selected]
+        random.shuffle(open_days)
+        if str(meta.get("meal_type", "")).strip().lower() == "weekend":
+            days = [d for d in open_days if d in ("Sat", "Sun")]
+        else:
+            # Weeknights first, so the weekend stays free for weekend dishes
+            days = sorted(
+                (d for d in open_days if is_quick or d.lower() not in quick_set),
+                key=lambda d: d in ("Sat", "Sun"),
+            )
+        if not days:
+            continue
+        selected[days[0]] = name
+        fam = _CUISINE_FAMILY_MAP.get(resolve_cuisine(meta, default=""), resolve_cuisine(meta, default=""))
+        cuisine_family_counts[fam] = cuisine_family_counts.get(fam, 0) + 1
+        if meta.get("health") == "Indulgent":
+            indulgent_count += 1
+
     direction_lower = (cuisine_direction or "").lower()
     if direction_lower == "what we've got":
         direction_lower = ""
 
     def _tier(c):
-        # Same precedence the pool sort encodes: dish match > cuisine match > rest
-        return (0 if c["name"].lower() in dish_boost_set else 1,
-                0 if direction_lower and _direction_matches_cuisine(c.get("cuisine", ""), direction_lower) else 1)
+        # Same precedence the pool sort encodes: cuisine match > rest
+        return 0 if direction_lower and _direction_matches_cuisine(c.get("cuisine", ""), direction_lower) else 1
 
     def _pick(days_subset, require_quick=False, require_weekend=False, require_new=False):
         nonlocal indulgent_count
@@ -1612,6 +1617,7 @@ def _match_named_dishes(
     query_text: str,
     candidate_names: list,
     max_tokens: int = 4000,
+    best_per_dish: bool = False,
 ) -> Optional[list]:
     """
     Use Claude Sonnet to find which of `candidate_names` are the actual
@@ -1637,6 +1643,19 @@ def _match_named_dishes(
     if not query_text or not candidate_names:
         return None
 
+    if best_per_dish:
+        count_rules = (
+            "- For each dish/protein the user named, return only the single "
+            "recipe that best matches it -- one result per named dish, in the "
+            "order they named them.\n"
+        )
+    else:
+        count_rules = (
+            "- Order the results best-match-first.\n"
+            "- Return at most 15 matches total, even if more would technically "
+            "qualify — pick the best representatives, not an exhaustive list.\n"
+        )
+
     prompt = (
         "A user described a specific dish, ingredient, or protein they "
         f"want for dinner: \"{query_text}\"\n\n"
@@ -1651,9 +1670,7 @@ def _match_named_dishes(
         "- If the user named more than one dish/protein (e.g. \"pork "
         "belly, country ribs, and chicken\"), return matches for every one "
         "they named, not just the first.\n"
-        "- Order the results best-match-first.\n"
-        "- Return at most 15 matches total, even if more would technically "
-        "qualify — pick the best representatives, not an exhaustive list.\n"
+        + count_rules +
         "- If nothing in the list matches any food the user named, or the "
         "text doesn't actually name a specific dish/ingredient/protein at "
         "all (e.g. a general complaint like \"too much chicken\" or a "
@@ -2546,9 +2563,9 @@ def get_meal_suggestions(cuisine_direction: str = "", constraints: str = "") -> 
     Args:
         cuisine_direction: Cuisine preference (e.g. "Mediterranean", "Asian",
                            "Mexican", "Indian"). Empty = no preference. May also
-                           name specific proteins/dishes (e.g. "pork belly") --
-                           these are used as a soft boost across the week, not a
-                           per-day guarantee; use swap_meal() for exact placement.
+                           name specific dishes (e.g. "red curry pasta one
+                           night") -- the best match for each gets its own night,
+                           reported in dish_placements. Use swap_meal() to move it.
         constraints: Schedule notes (e.g. "practice Monday and Wednesday, game Friday").
                      Days mentioned with activity keywords become quick-meal slots.
                      Nights the notes already decide ("Sunday: rotisserie lamb")
@@ -2560,6 +2577,8 @@ def get_meal_suggestions(cuisine_direction: str = "", constraints: str = "") -> 
           "selected_meals": {day: recipe_name} auto-proposed for the week,
           "quick_days": days flagged for quick meals,
           "week_start": "YYYY-MM-DD",
+          "dish_placements": (if any) {day: recipe_name} for each dish the
+                             direction named. Tell the user which night it's on.
           "home_dish_notes": (if any) one line per already-decided night -- the
                              recipe used with its link, or the user's own wording
                              plus collection recipes it might mean. Show these
@@ -2609,9 +2628,9 @@ def get_meal_suggestions(cuisine_direction: str = "", constraints: str = "") -> 
     activity["home_dishes"] = home_dishes
 
     candidates = _load_candidates()
-    dish_boost_names = _resolve_dish_boost_names(raw_cuisine_direction, candidates)
+    named_dishes = _resolve_named_dishes(raw_cuisine_direction, candidates)
     dish_note = None
-    if dish_boost_names is None and raw_cuisine_direction and _text_names_specific_dish(raw_cuisine_direction):
+    if named_dishes is None and raw_cuisine_direction and _text_names_specific_dish(raw_cuisine_direction):
         dish_note = (
             f"Couldn't confidently match a specific dish in '{raw_cuisine_direction}' "
             "— used cuisine/general preferences instead."
@@ -2621,9 +2640,10 @@ def get_meal_suggestions(cuisine_direction: str = "", constraints: str = "") -> 
         quick_days,
         cuisine_direction or activity.get("cuisine_direction"),
         eating_out_days=eating_out_days,
-        dish_boost_names=dish_boost_names,
+        named_dishes=named_dishes,
         home_dishes=home_dishes,
     )
+    dish_placements = {d: n for d, n in selected.items() if n in (named_dishes or [])}
     activity["selected_meals"] = selected
     activity["state"] = "awaiting_meal_approval"
     _save_activity(activity)
@@ -2656,6 +2676,8 @@ def get_meal_suggestions(cuisine_direction: str = "", constraints: str = "") -> 
         result["cuisine_direction_note"] = cuisine_note
     if dish_note:
         result["dish_direction_note"] = dish_note
+    if dish_placements:
+        result["dish_placements"] = dish_placements
     if home_dish_notes:
         result["home_dish_notes"] = home_dish_notes
     if queue_recipes_included:

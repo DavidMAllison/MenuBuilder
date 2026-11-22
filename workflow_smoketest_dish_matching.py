@@ -12,7 +12,7 @@ offline suite that IS) -- real LLM output is inherently non-deterministic,
 and the pre-push gate's value is specifically being a free, fast, 100%
 offline check. Run this by hand after touching _match_named_dishes,
 _text_names_specific_dish, swap_meal's dish-matching step, or
-_select_meals'/get_meal_suggestions' dish_boost_names wiring.
+_select_meals'/get_meal_suggestions' named-dish placement.
 
 Requires ANTHROPIC_API_KEY and network access. Falls back to reading it
 from ~/projects/personal/sms-assistant/.env (same convention as
@@ -104,13 +104,18 @@ def run() -> int:
     # Case 3: "country ribs" should either match a ribs dish or clearly
     # signal it couldn't -- never a silent unrelated substitution (before
     # this fix: silently fell through to an unrelated recipe, e.g. turkey).
+    # Since Oct 27 2026 a "swap to X" asks first (needs_confirmation) -- a
+    # ribs recipe offered for confirmation counts as a match.
     result = srv.swap_meal(day="Wed", reason="swap to use country ribs")
     new_recipe = result.get("new_recipe", "")
-    ribs_hit = "rib" in new_recipe.lower()
+    offered = [o.get("recipe", "") for o in result.get("options", [])]
+    ribs_hit = any("rib" in n.lower() for n in [new_recipe, *offered])
     honest_miss = bool(result.get("note")) and not ribs_hit
     check("swap_meal('swap to use country ribs') matches ribs or clearly says it couldn't",
           ribs_hit or honest_miss,
-          f"new_recipe={new_recipe!r} note={result.get('note')}")
+          f"new_recipe={new_recipe!r} note={result.get('note')} "
+          f"status={result.get('status')} error={result.get('error')} "
+          f"message={result.get('message')}")
 
     srv.set_test_mode(False)
     srv.cleanup_test_data()

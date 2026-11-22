@@ -73,17 +73,18 @@ def check_dish_gate():
         check(f"_text_names_specific_dish({text!r})", got == expected, f"got {got}, want {expected}")
 
 
-def check_dish_boost():
+def check_named_dish_placement():
     """
-    _select_meals' dish_boost_names wiring, tested directly (bypassing
-    _resolve_dish_boost_names/Haiku entirely) with an otherwise-empty
-    candidate pool so the single boosted entry is deterministically picked
-    — no dependency on random.choice luck across multiple options.
+    A dish the direction names gets a night of its own, even against a full
+    pool of other candidates, and get_meal_suggestions reports the day.
+    Tested directly (bypassing _resolve_named_dishes/the model). Nov 22 2026:
+    "red curry pasta one night" got Red Curry Shrimp because named dishes
+    were only a pool-wide boost.
     """
     recipes = srv._load_metadata()
     target = next(
         (name for name, meta in recipes.items()
-         if meta.get("times_cooked", 0) == 0
+         if meta.get("times_cooked", 0) > 0
          and meta.get("status") not in ("disliked", "ignored")
          and not meta.get("recommend_hold")
          and not meta.get("needs_review")
@@ -91,12 +92,20 @@ def check_dish_boost():
         None,
     )
     if target is None:
-        check("_select_meals surfaces dish_boost_names entry", False,
-              "no eligible never-cooked recipe found to test with")
+        check("named dish gets a night", False, "no eligible cooked weeknight recipe to test with")
         return
-    selected, _ = srv._select_meals([], [], None, dish_boost_names=[target])
-    check("_select_meals surfaces dish_boost_names entry",
-          target in selected.values(), f"target={target!r} selected={selected}")
+    cand = [{"name": f"Zz Recipe {i}", "cuisine": f"C{i}", "health": "Heart-Healthy",
+             "protein": "chicken", "minutes": 30, "time_str": "30 minutes", "is_quick": True,
+             "meal_type": "Weeknight", "times_cooked": 1, "score": 0.0}
+            for i in range(40)]
+    selected, _ = srv._select_meals(cand, [], None, named_dishes=[target])
+    days = [d for d, n in selected.items() if n == target]
+    check("named dish gets exactly one night", len(days) == 1, f"target={target!r} selected={selected}")
+    check("named dish lands on a weeknight", bool(days) and days[0] not in ("Sat", "Sun"),
+          f"days={days}")
+
+    words = srv._dish_words("mix it up, with red curry pasta one night", keep_proteins=True)
+    check("filler dropped from dish words", words == ["red", "curry", "pasta"], f"got {words}")
 
 
 def check_selection_variety():
@@ -799,7 +808,7 @@ def run(week_start_str: str, keep: bool) -> int:
 
     # 4b. Dish/protein matching wiring (mocked Haiku call — deterministic, no network)
     check_dish_gate()
-    check_dish_boost()
+    check_named_dish_placement()
     check_selection_variety()
     check_current_plan_file()
     check_needs_review_excluded()
