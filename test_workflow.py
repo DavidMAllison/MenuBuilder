@@ -859,6 +859,18 @@ def run(week_start_str: str, keep: bool) -> int:
     else:
         check("swap_meal dish-matching wiring", False, "no eligible day/candidate to test with")
 
+    # "prefer ideas" must hand back an untried recipe -- Nov 22 2026 it only
+    # put ideas first, then a random tie-break returned Burrito Bowls (cooked 3x)
+    if swap_day:
+        recipes = srv._load_metadata()
+        cooked = []
+        for _ in range(10):
+            r = srv.swap_meal(day=swap_day, reason="prefer ideas")
+            name = r.get("new_recipe", "")
+            if not name or recipes.get(name, {}).get("times_cooked", 0) > 0:
+                cooked.append(name or str(r))
+        check("swap_meal('prefer ideas') only returns untried recipes", not cooked, str(cooked))
+
     # 5. finalize_plan
     result = srv.finalize_plan()
     check("finalize_plan returns state=complete",

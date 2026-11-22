@@ -2849,7 +2849,7 @@ def swap_meal(day: str, reason: str, replacement: str = "", cuisine_direction: s
         reason_lower = reason.lower()
 
         # Inject idea recipes — prepend if reason signals "new" or "idea", else append
-        want_idea = any(kw in reason_lower for kw in ("idea", "new", "something different", "haven't tried"))
+        want_idea = any(kw in reason_lower for kw in ("idea", "new", "something different", "haven't tried", "never had"))
         idea_candidates = [
             {"name": name,
              "cuisine": resolve_cuisine(r),
@@ -2885,6 +2885,16 @@ def swap_meal(day: str, reason: str, replacement: str = "", cuisine_direction: s
             return {"error": f"No eligible replacement candidates found for {day}."}
 
         filter_notes = []  # collects messages about unmet filters for the caller
+
+        # 0. "New recipe" keeps only untried recipes. Putting them first wasn't
+        # enough: the final pick is random within the top inventory tier, so
+        # "prefer ideas" handed back Burrito Bowls (cooked 3x) on Nov 22 2026.
+        if want_idea:
+            untried = [c for c in eligible if all_recipes.get(c["name"], {}).get("times_cooked", 0) == 0]
+            if untried:
+                eligible = untried
+            else:
+                filter_notes.append("No untried recipes fit this day — picked best alternative")
 
         # 1. Protein/method filter from reason (highest priority — "grilled fish Monday").
         # A negation cue ("too much shrimp", "sick of shrimp") flips this from a
