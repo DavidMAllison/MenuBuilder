@@ -492,6 +492,47 @@ def check_test_mode_refresh():
           "Zzz Stale Marker" not in fresh and len(fresh) == len(prod), f"{len(fresh)} vs {len(prod)}")
 
 
+def check_not_cooked_phrases():
+    """log_meal_feedback skip wording: 'not made' was missed 2026-11-29."""
+    skipped = ["Quick Green Chicken Chili: not made", "never made it", "wasn\u2019t made",
+               "skipped", "didn't get to it", "never got to it", "not_cooked", "didnt make it"]
+    cooked = ["kids didn't eat it", "great", "disliked: too salty", "already logged"]
+    check("not-cooked phrases detected",
+          all(srv._is_not_cooked(f) for f in skipped),
+          str([f for f in skipped if not srv._is_not_cooked(f)]))
+    check("cooked-but-flopped feedback still logs as cooked",
+          not any(srv._is_not_cooked(f) for f in cooked),
+          str([f for f in cooked if srv._is_not_cooked(f)]))
+
+
+def check_add_to_menu_queue():
+    """add_to_menu_queue writes the test-dir queue in Review UI entry format."""
+    qfile = srv._TEST_DIR / "menu_queue.json"
+    prod_before = srv.MENU_QUEUE_FILE.read_text() if srv.MENU_QUEUE_FILE.exists() else None
+    qfile.unlink(missing_ok=True)
+    recipes = srv._load_metadata()
+    title = next(k for k, v in recipes.items() if v.get("status") == "active")
+    r = srv.add_to_menu_queue(title=title.upper(), day="wednesday")
+    check("queue: added with canonical title + normalized day",
+          r.get("status") == "added" and r.get("title") == title and r.get("day") == "Wed", str(r))
+    entry = json.loads(qfile.read_text())["queue"][0]
+    check("queue: entry format matches Review UI",
+          set(entry) == {"title", "added_date", "day"} and entry["added_date"] == date.today().isoformat(),
+          str(entry))
+    r = srv.add_to_menu_queue(title=title)
+    check("queue: re-add keeps day, reports already_queued",
+          r.get("status") == "already_queued" and r.get("day") == "Wed" and len(r["queue"]) == 1, str(r))
+    r = srv.add_to_menu_queue(title=title, day="Fri")
+    check("queue: re-add with day updates it", r.get("day") == "Fri", str(r))
+    check("queue: unknown title -> not_found",
+          srv.add_to_menu_queue(title="Zzz No Such Recipe").get("error") == "not_found")
+    check("queue: bad day -> invalid_day",
+          srv.add_to_menu_queue(title=title, day="Sunny").get("error") == "invalid_day")
+    prod_after = srv.MENU_QUEUE_FILE.read_text() if srv.MENU_QUEUE_FILE.exists() else None
+    check("queue: production menu_queue.json untouched", prod_before == prod_after)
+    qfile.unlink(missing_ok=True)
+
+
 def check_lunch_test_mode():
     """add_lunch_recipe_url goes through the full intake: complete entry tagged for
     lunch, a thin page is refused, an exact URL already in the collection is reused.
@@ -824,6 +865,8 @@ def run(week_start_str: str, keep: bool) -> int:
     check_swap_activation()
     check_test_mode_refresh()
     check_lunch_test_mode()
+    check_not_cooked_phrases()
+    check_add_to_menu_queue()
     check_cut_swap()
     check_cuisine_list()
     check_recipe_lookup()

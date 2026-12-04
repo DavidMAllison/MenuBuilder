@@ -1,5 +1,18 @@
 # MenuBuilder - Release Notes
 
+## Dec 2026
+
+### Meal logging: "not made" counts as not cooked
+- `log_meal_feedback("done")` matched skip wording against a short list that lacked "not made"; on 2026-11-29 four skipped meals were logged as cooked and their protein deducted from inventory
+- Skip wording now lives in `NOT_COOKED_PHRASES` / `_is_not_cooked()`: adds "not made", "never made", "wasn't made", "skipped", "didn't get to", "never got to"
+- "didn't eat" no longer counts as skipped -- "kids didn't eat it" means it was cooked
+- The four 2026-11-29 entries and the two protein deductions were reversed by hand (backups: `*.bak_20261204_pre_notmade_repair`)
+
+### `add_to_menu_queue(title, day="")` MCP tool
+- Lets Keanu queue a recipe for next week; same `{title, added_date, day}` entry as the Review UI
+- Exact title match only (case/punctuation aside); a miss returns `candidates` to confirm; active recipes only
+- Re-adding an already queued title updates its day when one is given
+
 ## May 2026
 
 ### MCP Server (`mcp/menu_server.py`) — complete workflow

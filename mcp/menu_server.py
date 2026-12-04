@@ -82,6 +82,23 @@ PENDING_FILE = Path("/Users/Shared/sms-assistant/menu_feedback_pending.json")
 LUNCH_STATE_FILE = STATE_DIR / "lunch_state.json"
 MENU_QUEUE_FILE = STATE_DIR / "menu_queue.json"
 
+# sms_feedback wording that means "this meal was never cooked" -- log_meal_feedback
+# skips logging and sets last_declined_date. Deliberately excludes "didn't eat":
+# "kids didn't eat it" means it was cooked and flopped. "not made" was missing on
+# 2026-11-29 and four skipped meals were logged as cooked.
+NOT_COOKED_PHRASES = (
+    "not cooked", "not made", "never made", "wasn't made", "wasnt made",
+    "did not make", "did not cook", "didn't make", "didn't cook", "didnt make", "didnt cook",
+    "never cooked", "skipped", "didn't get to", "didnt get to", "did not get to",
+    "never got to",
+)
+
+
+def _is_not_cooked(feedback: str) -> bool:
+    """True if a meal's sms_feedback says it was never cooked."""
+    fb = (feedback or "").lower().replace("’", "'")
+    return fb.startswith("not_cooked") or any(p in fb for p in NOT_COOKED_PHRASES)
+
 PARTNER_HANDLE = _CONFIG.get("partner_handle", "")
 PARTNER_NAME = _CONFIG.get("partner_name", "Partner")
 ADMIN_HANDLE = _CONFIG.get("admin_handle", "")              # David (optional in config)
@@ -2277,6 +2294,63 @@ def cancel_workflow() -> dict:
     return {"ok": True, "state": "idle"}
 
 
+QUEUE_DAYS = ("Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat")  # same as recipe_review_server
+
+
+@mcp.tool()
+def add_to_menu_queue(title: str, day: str = "") -> dict:
+    """
+    Add a recipe to the menu queue (menu_queue.json) -- the "prioritize for next
+    week" list the Review UI manages. Same entry format as the Review UI:
+    {"title", "added_date", "day"}.
+
+    Args:
+        title: recipe title; must match a collection recipe exactly (case and
+               punctuation aside). No fuzzy matching -- on a miss, confirm one of
+               the returned candidates with the person and call again with it.
+        day:   "" (any day) or one of Sun Mon Tue Wed Thu Fri Sat.
+
+    Returns:
+        {"status": "added", "title", "day", "queue": [titles in order]}
+        {"status": "already_queued", "title", "day", "queue"} -- day updated if a
+            new one was given, otherwise the existing day is kept
+        {"error": "not_found", "title", "candidates": [titles]}
+        {"error": "not_active", "title", "recipe_status"}
+        {"error": "invalid_day", "day", "allowed": [...]}
+    """
+    raw_day = (day or "").strip()
+    day = ""
+    if raw_day:
+        full = {d: n for d, n in zip(QUEUE_DAYS, ("sunday", "monday", "tuesday", "wednesday",
+                                                  "thursday", "friday", "saturday"))}
+        day = next((d for d, n in full.items() if raw_day.lower() in (d.lower(), n)), "")
+        if not day:
+            return {"error": "invalid_day", "day": raw_day, "allowed": list(QUEUE_DAYS) + [""]}
+
+    recipes = _load_metadata()
+    key = _find_recipe_key(title or "", recipes)
+    if not key:
+        return {"error": "not_found", "title": title,
+                "candidates": name_candidates(title or "", recipes)}
+    status = recipes[key].get("status", "active")
+    if status != "active":
+        return {"error": "not_active", "title": key, "recipe_status": status}
+
+    queue = _load_menu_queue()
+    entry = next((q for q in queue if q.get("title") == key), None)
+    if entry is not None:
+        if day:
+            entry["day"] = day
+            _save_menu_queue(queue)
+        return {"status": "already_queued", "title": key, "day": entry.get("day", ""),
+                "queue": [q.get("title") for q in queue]}
+
+    queue.append({"title": key, "added_date": date.today().isoformat(), "day": day})
+    _save_menu_queue(queue)
+    return {"status": "added", "title": key, "day": day,
+            "queue": [q.get("title") for q in queue]}
+
+
 @mcp.tool()
 def start_menu_workflow(week_start: str = "", replan: bool = False) -> dict:
     """
@@ -2439,19 +2513,7 @@ def log_meal_feedback(feedback: str) -> dict:
                 continue
 
             fb = (meal.get("sms_feedback") or "").lower()
-            is_not_cooked = (
-                fb.startswith("not_cooked")
-                or "not cooked" in fb
-                or "did not make" in fb
-                or "did not cook" in fb
-                or "did not eat" in fb
-                or "didn't make" in fb
-                or "didn't cook" in fb
-                or "didn't eat" in fb
-                or "didnt cook" in fb
-                or "didnt make" in fb
-                or "didnt eat" in fb
-            )
+            is_not_cooked = _is_not_cooked(fb)
             # Recency-based flag set in start_menu_workflow -- fires independently of
             # whether feedback text also came in, so a meal already logged outside this
             # workflow (e.g. logged directly mid-week) never gets double-counted here.
