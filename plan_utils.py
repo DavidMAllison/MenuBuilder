@@ -51,10 +51,13 @@ _NAME_STOPWORDS = {"with", "and", "the", "style", "easy", "quick", "simple", "re
 
 def current_plan_file(plan_dir: Path, today: Optional[date] = None) -> Optional[Path]:
     """The plan to show as "this week": the one whose week covers today, else
-    the next upcoming one, else the latest past one. Files are named by the
-    Monday and the week runs Sun-Sat. The old "file date <= tomorrow" rule hid
-    a plan finalized on Saturday until Sunday and showed a stale week instead.
-    Not for last week's meal logging -- that must never pick an upcoming plan."""
+    the next upcoming one, else None. Files are named by the Monday and the
+    week runs Sun-Sat. The old "file date <= tomorrow" rule hid a plan
+    finalized on Saturday until Sunday and showed a stale week instead.
+    A week that has ended is never "this week": the old latest-past fallback
+    showed last week's meals on planning Sunday (Dec 6 2026) and a swap was
+    aimed at it. Not for last week's meal logging -- that must never pick an
+    upcoming plan."""
     today = today or date.today()
     weeks = []
     for f in plan_dir.glob("mealplan_*.json"):
@@ -69,7 +72,7 @@ def current_plan_file(plan_dir: Path, today: Optional[date] = None) -> Optional[
     upcoming = [w for w in weeks if w[0] > today]
     if upcoming:
         return min(upcoming)[2]
-    return max(weeks)[2] if weeks else None
+    return None
 
 
 def _norm_name(s: str) -> str:

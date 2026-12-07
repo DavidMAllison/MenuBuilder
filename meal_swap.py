@@ -75,15 +75,34 @@ def _recipes_dir() -> Path:
 # Date / file helpers
 # ---------------------------------------------------------------------------
 
-def _parse_day_to_date(day_str: str) -> Optional[date]:
-    """Parse "Thu 5/21" → date using current year."""
+def _parse_day_to_date(day_str: str, today: Optional[date] = None) -> Optional[date]:
+    """Parse "Thu 5/21" → date in the year that puts it closest to today, so
+    "Sun 1/3" said in late December is next month, not eleven months ago."""
     m = re.search(r"(\d{1,2})/(\d{1,2})", day_str)
     if not m:
         return None
-    try:
-        return date(date.today().year, int(m.group(1)), int(m.group(2)))
-    except ValueError:
-        return None
+    today = today or date.today()
+    options = []
+    for year in (today.year - 1, today.year, today.year + 1):
+        try:
+            options.append(date(year, int(m.group(1)), int(m.group(2))))
+        except ValueError:
+            continue
+    return min(options, key=lambda d: abs((d - today).days)) if options else None
+
+
+def _week_ended(target: date, today: Optional[date] = None) -> bool:
+    """True when target's Sun-Sat week ended before today. A swap aimed there
+    edits a plan nobody is cooking from -- on Dec 6 2026 a stale plan view
+    produced "Thu 12/3" and only the confirmation step stopped the edit."""
+    week_saturday = target + timedelta(days=(5 - target.weekday()) % 7)
+    return week_saturday < (today or date.today())
+
+
+def _week_ended_result(day: str) -> dict:
+    return {"success": False, "error": "week_ended",
+            "message": f"{day} is in a week that has already ended. Only this week's or an "
+                       "upcoming week's plan can be changed."}
 
 
 def _find_week_files(target: date) -> Tuple[Optional[Path], Optional[Path]]:
@@ -365,6 +384,8 @@ def execute_swap(
     target = _parse_day_to_date(day)
     if not target:
         return {"success": False, "message": f"Could not parse day: {day!r}"}
+    if _week_ended(target):
+        return _week_ended_result(day)
 
     plan_path, csv_path = _find_week_files(target)
     if not plan_path:
@@ -575,6 +596,9 @@ def reorder_days(day_a: str, day_b: str) -> dict:
     target_a, target_b = _parse_day_to_date(day_a), _parse_day_to_date(day_b)
     if not target_a or not target_b:
         return {"success": False, "message": f"Could not parse days: {day_a!r}, {day_b!r}"}
+    for d, t in ((day_a, target_a), (day_b, target_b)):
+        if _week_ended(t):
+            return _week_ended_result(d)
     plan_path, csv_path = _find_week_files(target_a)
     if not plan_path or _find_week_files(target_b)[0] != plan_path:
         return {"success": False, "message": f"{day_a} and {day_b} aren't in the same planned week"}

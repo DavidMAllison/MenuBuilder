@@ -2457,6 +2457,7 @@ def start_menu_workflow(week_start: str = "", replan: bool = False) -> dict:
         "schedule_notes": [],
         "cuisine_direction": None,
         "selected_meals": {},
+        "chosen_days": {},
         "ideas_on_menu": [],
         "quick_days": [],
     }
@@ -2645,6 +2646,9 @@ def get_meal_suggestions(cuisine_direction: str = "", constraints: str = "") -> 
                              recipe used with its link, or the user's own wording
                              plus collection recipes it might mean. Show these
                              to the user.
+          "kept_days": (if any) {day: recipe_name} nights the user already chose
+                       by name through swap_meal (carry-overs included). A
+                       rebuild keeps them; named dishes go on other nights.
         }
 
     selected_meals is stored in the activity state. Use swap_meal() to adjust
@@ -2688,6 +2692,14 @@ def get_meal_suggestions(cuisine_direction: str = "", constraints: str = "") -> 
     }
     home_dishes, home_dish_notes = _resolve_home_dishes(home_dish_days, _load_metadata())
     activity["home_dishes"] = home_dishes
+    # Nights the user already picked by name (swap_meal with a replacement, which
+    # is how Keanu's carry-over lands). On Dec 6 2026 a rebuild for "chimichurri
+    # pork chops plus random" put the pork chops on Mon over a carried-over meal;
+    # moving Mon back then dropped the pork chops from the week.
+    kept_days = {
+        d: n for d, n in activity.get("chosen_days", {}).items()
+        if d not in eating_out_days
+    }
 
     candidates = _load_candidates()
     named_dishes = _resolve_named_dishes(raw_cuisine_direction, candidates)
@@ -2703,7 +2715,7 @@ def get_meal_suggestions(cuisine_direction: str = "", constraints: str = "") -> 
         cuisine_direction or activity.get("cuisine_direction"),
         eating_out_days=eating_out_days,
         named_dishes=named_dishes,
-        home_dishes=home_dishes,
+        home_dishes={**home_dishes, **kept_days},
     )
     dish_placements = {d: n for d, n in selected.items() if n in (named_dishes or [])}
     activity["selected_meals"] = selected
@@ -2742,6 +2754,8 @@ def get_meal_suggestions(cuisine_direction: str = "", constraints: str = "") -> 
         result["dish_placements"] = dish_placements
     if home_dish_notes:
         result["home_dish_notes"] = home_dish_notes
+    if kept_days:
+        result["kept_days"] = kept_days
     if queue_recipes_included:
         result["queue_recipes_included"] = queue_recipes_included
     return result
@@ -2871,6 +2885,7 @@ def swap_meal(day: str, reason: str, replacement: str = "", cuisine_direction: s
         eating_out_days.add(day)
         activity["eating_out_days"] = sorted(eating_out_days)
         activity["eating_out_overrides"] = [d for d in activity.get("eating_out_overrides", []) if d != day]
+        activity.get("chosen_days", {}).pop(day, None)
         _save_activity(activity)
         return {
             "selected_meals": selected,
@@ -2892,6 +2907,7 @@ def swap_meal(day: str, reason: str, replacement: str = "", cuisine_direction: s
                              "the recipe and swaps it in."}
         # Store the collection's own name, not whatever the caller typed.
         replacement = key
+    user_picked = bool(replacement)  # named by the user, not an auto-pick
 
     if not replacement:
         # Reason names a specific recipe (e.g. "swap to Pasta e Ceci") -- confirm it too
@@ -3138,6 +3154,13 @@ def swap_meal(day: str, reason: str, replacement: str = "", cuisine_direction: s
 
     selected[day] = replacement
     activity["selected_meals"] = selected
+    # A rebuild (get_meal_suggestions) keeps nights the user picked by name.
+    chosen = dict(activity.get("chosen_days", {}))
+    if user_picked:
+        chosen[day] = replacement
+    else:
+        chosen.pop(day, None)
+    activity["chosen_days"] = chosen
     if day in activity.get("eating_out_days", []):
         activity["eating_out_overrides"] = sorted(set(activity.get("eating_out_overrides", [])) | {day})
     _save_activity(activity)
@@ -3883,6 +3906,22 @@ def generate_shopping_list(meals: dict, week_start: str) -> dict:
     }
 
 
+def _plan_not_finalized() -> dict:
+    """get_current_plan's answer when no plan covers this week or next."""
+    activity = _load_activity()
+    if activity.get("state") in (None, "idle", "complete") or not activity.get("week_start"):
+        return {"found": False}
+    week_sunday = date.fromisoformat(activity["week_start"]) - timedelta(days=1)
+    return {
+        "found": False,
+        "status": "not_finalized",
+        "week_start": week_sunday.isoformat(),
+        "selected_meals": activity.get("selected_meals", {}),
+        "message": (f"The plan for the week of {week_sunday.strftime('%b %-d')} isn't finalized yet. "
+                    "selected_meals is the current draft and can still change."),
+    }
+
+
 @mcp.tool()
 def get_current_plan() -> dict:
     """
@@ -3890,7 +3929,7 @@ def get_current_plan() -> dict:
 
     Uses plan_utils.current_plan_file: the plan whose Sun-Sat week covers
     today, else the next upcoming one (a plan finalized Saturday shows right
-    away), else the latest past one.
+    away). A week that has ended is never returned.
 
     Returns:
         {
@@ -3910,14 +3949,16 @@ def get_current_plan() -> dict:
     the old .txt files used, URLs included). Callers that want a clean version
     can strip URLs themselves.
 
-    "found": false is returned when there are no plan files at all.
+    No current or upcoming plan:
+      - planning in progress -> {"found": false, "status": "not_finalized",
+        "week_start": "YYYY-MM-DD" (Sunday), "selected_meals": {day: recipe},
+        "message": "..."} -- a draft, not a plan. Say so; never present it
+        (or last week) as this week's plan.
+      - otherwise -> {"found": false}
     """
-    if not WEEKLYPLAN_DIR.exists():
-        return {"found": False}
-
-    plan_file = current_plan_file(WEEKLYPLAN_DIR)
+    plan_file = current_plan_file(WEEKLYPLAN_DIR) if WEEKLYPLAN_DIR.exists() else None
     if not plan_file:
-        return {"found": False}
+        return _plan_not_finalized()
 
     try:
         data = json.loads(plan_file.read_text())

@@ -133,8 +133,8 @@ def check_selection_variety():
 
 def check_current_plan_file():
     """A plan finalized Saturday shows as this week right away; a week with its
-    own plan keeps it through Saturday; with no current or upcoming plan, the
-    latest past one."""
+    own plan keeps it through Saturday; with no current or upcoming plan,
+    nothing -- an ended week is never "this week" (Dec 6 2026)."""
     import tempfile
     from plan_utils import current_plan_file
     with tempfile.TemporaryDirectory() as d:
@@ -147,11 +147,23 @@ def check_current_plan_file():
             (date(2026, 11, 15), "mealplan_2026-11-16.json"),  # Sun, first day of the week
             (date(2026, 11, 7), "mealplan_2026-11-02.json"),   # Sat with its own plan: keep it
             (date(2026, 11, 4), "mealplan_2026-11-02.json"),   # midweek
-            (date(2026, 11, 30), "mealplan_2026-11-16.json"),  # nothing current/upcoming: latest past
+            (date(2026, 11, 30), None),  # planning Sunday, nothing current/upcoming: not last week
         ]
         for today, want in cases:
             got = current_plan_file(d, today)
-            check(f"current plan on {today}", got is not None and got.name == want, f"got {got and got.name}")
+            check(f"current plan on {today}", (got and got.name) == want, f"got {got and got.name}")
+
+        # get_current_plan with no current plan shows the draft, labeled, not last week
+        from unittest import mock
+        with mock.patch.object(srv, "WEEKLYPLAN_DIR", d), \
+             mock.patch.object(srv, "_load_activity", return_value={
+                 "state": "awaiting_partner_signoff", "week_start": "2026-12-07",
+                 "selected_meals": {"Mon": "Draft Dish"}}):
+            res = srv.get_current_plan()  # d holds only Nov 2026 plans: all ended
+        check("get_current_plan: planning Sunday returns the draft as not_finalized",
+              res.get("found") is False and res.get("status") == "not_finalized"
+              and res.get("week_start") == "2026-12-06" and res.get("selected_meals") == {"Mon": "Draft Dish"},
+              str(res))
 
 
 def check_needs_review_excluded():
@@ -438,6 +450,7 @@ def check_swap_activation():
     plan_file.write_text(json.dumps({"meals": [{"day": "Tue", "title": "Old Dinner"}]}))
     patches = [
         mock.patch.object(ms, "_parse_day_to_date", return_value=date(2026, 10, 27)),
+        mock.patch.object(ms, "_week_ended", return_value=False),  # fixture week is in the past
         mock.patch.object(ms, "_find_week_files", return_value=(plan_file, Path("/x/s.csv"))),
         mock.patch.object(ms, "_load_metadata", side_effect=lambda: json.loads(json.dumps(store))),
         mock.patch.object(ms, "_save_metadata", side_effect=lambda d: saved.append(json.loads(json.dumps(d)))),
@@ -732,6 +745,7 @@ def check_post_finalize_swaps():
         mock.patch.object(ms, "_save_metadata", side_effect=lambda d: saved.append(d)),
         mock.patch.object(ms, "request_gui_launch", side_effect=lambda apps: launched.append(apps)),
         mock.patch.object(ms, "_log_swap_to_feedback"),
+        mock.patch.object(ms, "_week_ended", return_value=False),  # fixture week is in the past
     ]
     for pt in patches:
         pt.start()
@@ -790,6 +804,44 @@ def check_swap_meal_confirm(selected):
           srv._load_activity()["selected_meals"][day] == before)
     done = srv.swap_meal(day=day, reason="swap it", replacement=target, confirmed=True)
     check("swap_meal: confirmed swap stores the collection's name", done.get("new_recipe") == target, str(done))
+    check_rebuild_keeps_chosen_day(day, target)
+
+
+def check_rebuild_keeps_chosen_day(day, chosen):
+    """A rebuild keeps a night the user picked by name, and a named dish goes on
+    another night. Dec 6 2026: "chimichurri pork chops plus random" put the pork
+    chops on Mon over a carried-over meal."""
+    from unittest import mock
+    recipes = srv._load_metadata()
+    named = next((k for k, v in recipes.items() if v.get("status") == "active" and k != chosen
+                  and v.get("times_cooked", 0) > 0 and not v.get("needs_review")
+                  and not v.get("recommend_hold")
+                  and str(v.get("meal_type", "")).lower() == "weeknight"), None)
+    with mock.patch.object(srv, "_resolve_named_dishes", return_value=[named]):
+        res = srv.get_meal_suggestions(cuisine_direction=f"{named} plus random variety")
+    sel = res.get("selected_meals", {})
+    check("rebuild keeps the night picked by name", sel.get(day) == chosen, f"{day}={sel.get(day)!r}")
+    check("rebuild reports kept_days", res.get("kept_days", {}).get(day) == chosen, str(res.get("kept_days")))
+    check("named dish still placed, on another night",
+          named in sel.values() and sel.get(day) != named, f"named={named!r} sel={sel}")
+
+
+def check_swap_ended_week():
+    """execute_swap/reorder_days refuse a day in a week that has ended (Dec 6
+    2026: a stale plan view produced "Thu 12/3" on the following Sunday)."""
+    from datetime import timedelta
+    import meal_swap as ms
+    past = date.today() - timedelta(days=8)  # always in a week that has ended
+    label = f"{past.strftime('%a')} {past.month}/{past.day}"
+    res = ms.execute_swap(label, "Anything", incoming_name="Anything Else", confirmed=True)
+    check("execute_swap refuses an ended week", res.get("error") == "week_ended", str(res))
+    res = ms.reorder_days(label, label)
+    check("reorder_days refuses an ended week", res.get("error") == "week_ended", str(res))
+    t = date(2026, 12, 6)
+    check("Thu 12/3 on Sun 12/6 is an ended week", ms._week_ended(ms._parse_day_to_date("Thu 12/3", t), t))
+    check("Sun 12/6 on Sun 12/6 is not", not ms._week_ended(ms._parse_day_to_date("Sun 12/6", t), t))
+    check("Sun 1/3 said on Dec 28 means next January",
+          ms._parse_day_to_date("Sun 1/3", date(2026, 12, 28)) == date(2027, 1, 3))
 
 
 def check_exact_url_intake():
@@ -872,6 +924,7 @@ def run(week_start_str: str, keep: bool) -> int:
     check_recipe_lookup()
     check_post_finalize_swaps()
     check_swap_meal_confirm(selected)
+    check_swap_ended_week()
     check_exact_url_intake()
 
     # Weekday-safe only: swap_meal excludes "weekend" meal_type candidates

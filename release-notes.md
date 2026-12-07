@@ -2,6 +2,12 @@
 
 ## Dec 2026
 
+### Menu build fixes from the Dec 6 2026 session
+- **Rebuild keeps nights picked by name**: `swap_meal` with a replacement (Keanu's carry-over included) records the night in activity `chosen_days`; `get_meal_suggestions` keeps those nights and puts named dishes on other nights. Returns `kept_days`. An auto-pick swap or a clear-day swap un-records the night. On Dec 6 "chimichurri pork chops plus random" put the pork chops over Monday's carry-over, and moving Monday back dropped them
+- Partner "change all" still replaces every night, David's picks included (by design)
+- **No stale "current plan"**: `current_plan_file` no longer falls back to the latest past plan. `get_current_plan` returns `{"found": false, "status": "not_finalized", "week_start", "selected_meals", "message"}` while a menu is being planned. The menu site's "this week" is empty on planning Sunday until finalize
+- **Swaps into an ended week refused**: `execute_swap` / `reorder_days` return `{"success": false, "error": "week_ended"}`. `_parse_day_to_date` picks the year nearest today ("Sun 1/3" in late December is next January)
+
 ### Meal logging: "not made" counts as not cooked
 - `log_meal_feedback("done")` matched skip wording against a short list that lacked "not made"; on 2026-11-29 four skipped meals were logged as cooked and their protein deducted from inventory
 - Skip wording now lives in `NOT_COOKED_PHRASES` / `_is_not_cooked()`: adds "not made", "never made", "wasn't made", "skipped", "didn't get to", "never got to"
