@@ -2,6 +2,12 @@
 
 ## Dec 2026
 
+### Any menu direction quietly favored untagged recipes and skipped the cooldown (Dec 13 2026)
+- `_direction_matches_cuisine("", ...)` was True for every direction ("" is a substring of any string), so the 26 recipes with no cuisine took the top tier whenever a direction was given ("something new", "don't care", "chimichurri pork chops plus random")
+- `_select_meals` also injected never-tried recipes matching the direction; untried recipes were already in the pool, so this only added ones the filters rejected (decline cooldown, cooked within 3 weeks). Quick Green Chicken Chili, swapped out Nov 29, came back Dec 6 and Dec 13; Shrimp Piccata was in 100% of simulated weeks
+- Fix: an empty cuisine (or empty direction) matches nothing; injection removed. 200-week simulation: directions now spread like no direction (239-253 distinct vs 253), zero cooldown skips. "Don't care"-style directions pick randomly across all cuisines
+- Regression: `check_direction_keeps_filters()` in `test_workflow.py` (fails on the old code)
+
 ### Menu build fixes from the Dec 6 2026 session
 - **Rebuild keeps nights picked by name**: `swap_meal` with a replacement (Keanu's carry-over included) records the night in activity `chosen_days`; `get_meal_suggestions` keeps those nights and puts named dishes on other nights. Returns `kept_days`. An auto-pick swap or a clear-day swap un-records the night. On Dec 6 "chimichurri pork chops plus random" put the pork chops over Monday's carry-over, and moving Monday back dropped them
 - Partner "change all" still replaces every night, David's picks included (by design)

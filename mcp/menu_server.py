@@ -989,7 +989,12 @@ def _load_candidates() -> list:
 
 
 def _direction_matches_cuisine(cuisine: str, direction_lower: str) -> bool:
-    """Return True if direction names this cuisine directly or by family."""
+    """Return True if direction names this cuisine directly or by family.
+    A recipe with no cuisine matches nothing: "" is a substring of every
+    direction, so untagged recipes (Quick Green Chicken Chili, Shrimp Piccata)
+    took the top tier whenever any direction was given (Dec 13 2026)."""
+    if not cuisine.strip() or not direction_lower.strip():
+        return False
     if cuisine.lower() in direction_lower:
         return True
     fam = _CUISINE_FAMILY_MAP.get(cuisine, "")
@@ -1250,39 +1255,10 @@ def _select_meals(
         c_lower = cuisine_direction.lower()
         pool.sort(key=lambda c: (0 if _direction_matches_cuisine(c.get("cuisine", ""), c_lower) else 1, c["score"]))
 
-    # Include never-tried recipes matching cuisine direction
+    # No separate injection of never-tried recipes here: they are already in the
+    # pool, so that step only ever added recipes the filters had rejected --
+    # on decline cooldown or cooked within 3 weeks (Dec 13 2026).
     recipes = _load_metadata()
-    if cuisine_direction and cuisine_direction.lower() not in ("what we've got", ""):
-        c_lower = cuisine_direction.lower()
-        new_matches = []
-        for name, meta in recipes.items():
-            cuisine_val = resolve_cuisine(meta, default="")
-            if (
-                meta.get("times_cooked", 0) == 0
-                and meta.get("status") not in ("disliked", "ignored")
-                and not meta.get("recommend_hold")
-                and not meta.get("needs_review")
-                and str(meta.get("meal_type", "")).strip().lower() != "lunch"
-                and _direction_matches_cuisine(cuisine_val, c_lower)
-                and not any(c["name"] == name for c in pool)
-            ):
-                minutes = _parse_minutes(meta.get("time", ""))
-                new_matches.append({
-                    "name": name,
-                    "cuisine": resolve_cuisine(meta, default=""),
-                    "health": meta.get("health", "Moderate"),
-                    "protein": _get_protein(name),
-                    "minutes": minutes,
-                    "time_str": meta.get("time", ""),
-                    "is_quick": (minutes <= QUICK_THRESHOLD or meta.get("cooking_method") == "slow_cooker")
-                                and not is_quick_blocked(meta),
-                    "meal_type": meta.get("meal_type", "Weeknight"),
-                    "times_cooked": 0,
-                    "score": cs.candidate_score({"health": meta.get("health", "Moderate"),
-                                                 "age_weeks": cs.AGE_CAP_WEEKS}),
-                })
-        random.shuffle(new_matches)
-        pool[:0] = new_matches
 
     cuisine_slots = _parse_cuisine_slots(cuisine_direction or "")
     quick_set = {d.lower() for d in quick_days}

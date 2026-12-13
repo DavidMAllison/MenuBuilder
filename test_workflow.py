@@ -129,6 +129,36 @@ def check_selection_variety():
     proven = sum(1 for n in picks if int(n.split()[-1]) % 2)
     check("selection: proven recipes get picked", proven >= len(picks) // 5, f"{proven}/{len(picks)}")
     check("selection: picks spread across the pool", len(set(picks)) >= 50, f"{len(set(picks))} distinct")
+    check_direction_keeps_filters()
+
+
+def check_direction_keeps_filters():
+    """Any direction ("something new") used to (a) match every recipe with no
+    cuisine, since "" is in every string, and (b) inject never-tried recipes the
+    filters had rejected. Dec 13 2026: Quick Green Chicken Chili, swapped out
+    Nov 29, came back on decline cooldown; Shrimp Piccata was in every week."""
+    from unittest import mock
+    check("direction: empty cuisine matches nothing",
+          not srv._direction_matches_cuisine("", "something new")
+          and not srv._direction_matches_cuisine("Mexican", ""), "")
+    check("direction: a real cuisine still matches", srv._direction_matches_cuisine("Mexican", "something mexican"))
+    cand = [{"name": f"Zz Recipe {i}", "cuisine": "" if i < 5 else f"C{i}", "health": "Heart-Healthy",
+             "minutes": 30, "is_quick": True, "meal_type": "Weeknight", "protein": f"p{i}",
+             "times_cooked": 1, "score": 0.0} for i in range(60)]
+    cooled = {"Zz Cooled Untried": {"status": "active", "times_cooked": 0, "meal_type": "Weeknight",
+                                    "health": "Heart-Healthy", "time": "30 minutes",
+                                    "last_declined_date": date.today().isoformat()}}
+    picks = []
+    with mock.patch.object(srv, "_load_menu_queue", return_value=[]), \
+         mock.patch.object(srv, "_load_metadata", return_value=cooled):
+        for _ in range(30):
+            selected, _ = srv._select_meals(cand, [], "something new")
+            picks += list(selected.values())
+    check("direction: nothing outside the filtered pool is picked",
+          all(n.startswith("Zz Recipe") for n in picks), f"{sorted(set(picks) - {c['name'] for c in cand})}")
+    untagged = sum(1 for n in picks if int(n.split()[-1]) < 5)
+    check("direction: untagged recipes get no head start", untagged <= len(picks) * 0.25,
+          f"{untagged}/{len(picks)} picks from the 5 untagged of 60")
 
 
 def check_current_plan_file():
