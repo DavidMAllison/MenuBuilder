@@ -242,6 +242,11 @@ def _load_metadata() -> dict:
     return json.loads(METADATA_PATH.read_text()).get("recipes", {})
 
 
+def _metadata_file() -> Path:
+    """The recipe_metadata.json to read/write whole: the test copy in test mode."""
+    return (_TEST_DIR / "recipe_metadata_test.json") if _TEST_DIR else METADATA_PATH
+
+
 def _save_metadata(recipes: dict) -> None:
     if _TEST_DIR:
         target = _TEST_DIR / "recipe_metadata_test.json"
@@ -269,6 +274,11 @@ def _chmod_shared(path) -> None:
 
 
 _day_meals = day_meals
+
+
+def _planned(selected: dict) -> list:
+    """Every recipe name in selected_meals; a night can hold a list (two on one night)."""
+    return [n for v in selected.values() for n in _day_meals(v)]
 
 
 _HEALTH_ORDER = {"Heart-Healthy": 0, "Moderate": 1, "Indulgent": 2}
@@ -948,7 +958,7 @@ def _plan_tallies(selected: dict, recipes: dict) -> dict:
     """Return cuisine counts and category counts for the current plan."""
     cuisine_counts: dict = {}
     category_counts: dict = {}
-    for name in selected.values():
+    for name in _planned(selected):
         key = _find_recipe_key(name, recipes)
         r = recipes.get(key, {}) if key else {}
         cuisine = resolve_cuisine(r, default="").lower()
@@ -1293,7 +1303,7 @@ def _select_meals(
         if not q_title:
             return
         rkey = _find_recipe_key(q_title, recipes)
-        if not rkey or rkey in selected.values():
+        if not rkey or rkey in _planned(selected):
             return
         meta = recipes[rkey]
         if meta.get("status") in ("disliked", "ignored") or meta.get("recommend_hold"):
@@ -1330,7 +1340,7 @@ def _select_meals(
     # night. Weekend-only dishes go on Sat/Sun; a slow dish skips quick nights.
     for name in named_dishes or []:
         meta = recipes.get(name)
-        if not meta or name in selected.values():
+        if not meta or name in _planned(selected):
             continue
         minutes = _parse_minutes(meta.get("time", ""))
         is_quick = ((minutes <= QUICK_THRESHOLD or meta.get("cooking_method") == "slow_cooker")
@@ -1371,7 +1381,7 @@ def _select_meals(
             # the same ~55 recipes week after week
             eligible = []
             for c in pool:
-                if c["name"] in selected.values():
+                if c["name"] in _planned(selected):
                     continue
                 if require_quick and not c["is_quick"]:
                     continue
@@ -1410,7 +1420,7 @@ def _select_meals(
     # New-recipe pressure (CLAUDE.md: at least 1 untried meal a week) is its
     # own slot now, not a score bonus -- the old 52-week age bonus did this by
     # crowding proven meals out of every slot
-    if not any(recipes.get(n, {}).get("times_cooked", 1) == 0 for n in selected.values()):
+    if not any(recipes.get(n, {}).get("times_cooked", 1) == 0 for n in _planned(selected)):
         open_days = [d for d in DAYS_ORDER if d not in selected]
         random.shuffle(open_days)
         for day in open_days:
@@ -1434,7 +1444,7 @@ def _select_meals(
             if chosen:
                 break
             for c in pool:
-                if c["name"] in selected.values():
+                if c["name"] in _planned(selected):
                     continue
                 meal_type_norm = str(c.get("meal_type", "")).strip().lower()
                 if not is_weekend_day and meal_type_norm == "weekend":
@@ -1495,7 +1505,7 @@ def _claude_swap(text: str, selected: dict, cuisine_direction: Optional[str]) ->
 
     ordered = [(day, selected[day]) for day in DAYS_ORDER if day in selected]
     meal_list = "\n".join(f"{i + 1}. {day}: {name}" for i, (day, name) in enumerate(ordered))
-    already_selected = set(selected.values())
+    already_selected = set(_planned(selected))
     direction_lower = (cuisine_direction or "").lower()
 
     want_idea = any(kw in text.lower() for kw in ("idea", "new", "something different", "haven't tried", "never had"))
@@ -1544,7 +1554,7 @@ def _claude_swap(text: str, selected: dict, cuisine_direction: Optional[str]) ->
     candidate_names = [name for name, _ in candidates]
 
     protein_counts: dict = {}
-    for m in selected.values():
+    for m in _planned(selected):
         p = _get_protein(m)
         protein_counts[p] = protein_counts.get(p, 0) + 1
     protein_summary = ", ".join(f"{p}: {n}" for p, n in sorted(protein_counts.items()))
@@ -2105,11 +2115,32 @@ def _build_shopping_csv(selected: dict, week_start: date) -> str:
 # Keanu outbox
 # ---------------------------------------------------------------------------
 
+def _record_test_send(entry: dict) -> None:
+    """Test mode: what would have been texted goes to <test dir>/outbox_log.jsonl,
+    never to Keanu's outbox. Dec 14 2026: a test approve_menu texted the partner."""
+    with open(_TEST_DIR / "outbox_log.jsonl", "a") as f:
+        f.write(json.dumps({**entry, "at": datetime.now().isoformat()}) + "\n")
+
+
+def _send_menu_partner(meals_json: list) -> subprocess.CompletedProcess:
+    """Send the menu to the partner (send_menu_partner.py: Keanu's outbox + the
+    pending-reply flag). Test mode records it and writes the sandbox flag only."""
+    if _TEST_DIR:
+        _record_test_send({"to": "partner", "menu": meals_json})
+        PENDING_FILE.write_text(json.dumps({"sent_at": datetime.now().isoformat(), "test": True}))
+        return subprocess.CompletedProcess(args=[], returncode=0, stdout="", stderr="")
+    cmd = [sys.executable, str(MENUBUILDER_DIR / "send_menu_partner.py"), "--meals", json.dumps(meals_json)]
+    return subprocess.run(cmd, capture_output=True, text=True, timeout=15)
+
+
 def _send_outbox(handle: str, text: str) -> None:
     # One create-exclusive spool file per message — safe for concurrent writers
     # across processes and Mac accounts. Keep in sync with sms-assistant
     # tools.queue_outbox.
     if not handle:
+        return
+    if _TEST_DIR:
+        _record_test_send({"to": handle, "text": text})
         return
     OUTBOX_DIR.mkdir(exist_ok=True)
     path = OUTBOX_DIR / f"{time.time_ns()}_{os.getpid()}.json"
@@ -2152,7 +2183,7 @@ def _do_finalize(activity: dict) -> dict:
     #     should be removed from the queue"). One that was placed by
     #     queue-priority but then swapped away before finalize never reaches
     #     here, so it correctly stays queued for a future week.
-    plan_titles = set(selected.values())
+    plan_titles = set(_planned(selected))
     queue = _load_menu_queue()
     remaining_queue = [
         q for q in queue
@@ -2183,7 +2214,7 @@ def _do_finalize(activity: dict) -> dict:
             _chmod_shared(shopping_path)
             request_gui_launch(["WeeklyShoppingList.app"])
 
-    # In test mode skip app launches and SMS; log summary to stderr instead
+    # In test mode skip app launches; log summary to stderr instead
     if _TEST_DIR:
         summary = _plan_summary_text(plan_data)
         print(f"[TEST MODE] Plan written to {plan_path}\n{summary}", file=sys.stderr)
@@ -2191,14 +2222,15 @@ def _do_finalize(activity: dict) -> dict:
         # Always launch calendar app — future events are still useful to see
         request_gui_launch(["WeeklyMealCalendar.app"])
 
-        # Finalized: one text to everyone with just the site link — the site
-        # already lists the week's plan, so no per-recipe links or day list.
-        for handle in dict.fromkeys(h for h in (ADMIN_HANDLE, PARTNER_HANDLE) if h):
-            _send_outbox(handle, _plan_ready_text())
+    # Finalized: one text to everyone with just the site link — the site
+    # already lists the week's plan, so no per-recipe links or day list.
+    # Test mode: _send_outbox records to the sandbox's outbox_log.jsonl.
+    for handle in dict.fromkeys(h for h in (ADMIN_HANDLE, PARTNER_HANDLE) if h):
+        _send_outbox(handle, _plan_ready_text())
 
-        # Clear the pending approval file
-        if PENDING_FILE.exists():
-            PENDING_FILE.unlink()
+    # Clear the pending approval file (the sandbox's own in test mode)
+    if PENDING_FILE.exists():
+        PENDING_FILE.unlink()
 
     activity["state"] = "complete"
     activity["plan_path"] = str(plan_path)
@@ -2380,10 +2412,11 @@ def start_menu_workflow(week_start: str = "", replan: bool = False) -> dict:
         }
 
     cmd = [sys.executable, str(MENUBUILDER_DIR / "process_feedback_queue.py")]
-    try:
-        subprocess.run(cmd, capture_output=True, text=True, timeout=20)
-    except Exception:
-        pass
+    if not _TEST_DIR:  # it drains the real SMS feedback queue
+        try:
+            subprocess.run(cmd, capture_output=True, text=True, timeout=20)
+        except Exception:
+            pass
 
     meals = _merge_feedback(_parse_last_plan())
 
@@ -2594,8 +2627,51 @@ def log_meal_feedback(feedback: str) -> dict:
     return activity
 
 
+def _one_day(day) -> Optional[str]:
+    """"Tue", "tue", "Tuesday" -> "Tue"; anything else (or two days) -> None."""
+    days = _days_in(str(day or ""))
+    return days[0] if len(days) == 1 else None
+
+
+def _resolve_requested_dishes(items: list, recipes: dict) -> tuple[list, dict, list]:
+    """requested_dishes -> (unpinned recipe keys, {day: key}, not_found).
+    Exact titles only (case/punctuation aside) -- never a guess."""
+    unpinned, pinned, not_found, seen = [], {}, [], set()
+    for item in items or []:
+        if isinstance(item, str):
+            item = {"recipe": item}
+        title = str((item or {}).get("recipe", "")).strip()
+        day_raw = str((item or {}).get("day", "") or "").strip()
+        key = _find_recipe_key(title, recipes) if title else None
+        meta = recipes.get(key, {}) if key else {}
+        reason = None
+        if not key:
+            reason = "no recipe with this exact title"
+        elif meta.get("status") in ("disliked", "ignored"):
+            reason = f"recipe status is {meta.get('status')}"
+        elif str(meta.get("meal_type", "")).strip().lower() == "lunch":
+            reason = "lunch recipe, not a dinner"
+        elif day_raw and not _one_day(day_raw):
+            reason = f"unknown day {day_raw!r}"
+        elif day_raw and _one_day(day_raw) in pinned:
+            d = _one_day(day_raw)
+            reason = f"{d} already has {pinned[d]} (use set_night for two on one night)"
+        if reason:
+            not_found.append({"recipe": title, "day": day_raw, "reason": reason})
+            continue
+        if key in seen:
+            continue
+        seen.add(key)
+        if day_raw:
+            pinned[_one_day(day_raw)] = key
+        else:
+            unpinned.append(key)
+    return unpinned, pinned, not_found
+
+
 @mcp.tool()
-def get_meal_suggestions(cuisine_direction: str = "", constraints: str = "") -> dict:
+def get_meal_suggestions(cuisine_direction: str = "", constraints: str = "",
+                         requested_dishes: Optional[list] = None) -> dict:
     """
     Run the candidate filter and auto-select a proposed weekly meal plan.
 
@@ -2609,6 +2685,15 @@ def get_meal_suggestions(cuisine_direction: str = "", constraints: str = "") -> 
                      Days mentioned with activity keywords become quick-meal slots.
                      Nights the notes already decide ("Sunday: rotisserie lamb")
                      are kept as given -- see home_dish_notes.
+        requested_dishes: Dishes the user asked for, as exact collection titles:
+                     [{"recipe": "Korean Chicken Bulgogi", "day": "Tue"},
+                      {"recipe": "Chimichurri Pork Chops", "day": ""}].
+                     A day pins the dish to that night (over an eating-out
+                     night or an earlier pick); no day gives it an open night.
+                     Titles are matched exactly (case/punctuation aside), never
+                     guessed. When given (even []), cuisine_direction is NOT
+                     searched for dish names -- no model call. Requested dishes
+                     are kept by later rebuilds, like swap_meal picks.
 
     Returns:
         {
@@ -2625,6 +2710,12 @@ def get_meal_suggestions(cuisine_direction: str = "", constraints: str = "") -> 
           "kept_days": (if any) {day: recipe_name} nights the user already chose
                        by name through swap_meal (carry-overs included). A
                        rebuild keeps them; named dishes go on other nights.
+          "not_found": (requested_dishes only, if any) [{"recipe", "day",
+                       "reason"}] entries that were not used -- no exact title,
+                       disliked/ignored, lunch, unknown day, or a second dish
+                       pinned to the same night. Ask the user; nothing was guessed.
+          "not_placed": (if any) [recipe] requested dishes with no night left
+                       that fits (e.g. a weekend-only dish and Sat/Sun are taken).
         }
 
     selected_meals is stored in the activity state. Use swap_meal() to adjust
@@ -2678,9 +2769,18 @@ def get_meal_suggestions(cuisine_direction: str = "", constraints: str = "") -> 
     }
 
     candidates = _load_candidates()
-    named_dishes = _resolve_named_dishes(raw_cuisine_direction, candidates)
+    not_found, pinned = [], {}
+    if requested_dishes is not None:
+        named_dishes, pinned, not_found = _resolve_requested_dishes(requested_dishes, _load_metadata())
+        # A pinned night beats an eating-out note for that night: it's the newer, explicit ask.
+        eating_out_days = [d for d in eating_out_days if d not in pinned]
+        activity["eating_out_days"] = eating_out_days
+        kept_days = {d: n for d, n in kept_days.items() if d not in pinned}
+    else:
+        named_dishes = _resolve_named_dishes(raw_cuisine_direction, candidates)
     dish_note = None
-    if named_dishes is None and raw_cuisine_direction and _text_names_specific_dish(raw_cuisine_direction):
+    if requested_dishes is None and named_dishes is None and raw_cuisine_direction \
+            and _text_names_specific_dish(raw_cuisine_direction):
         dish_note = (
             f"Couldn't confidently match a specific dish in '{raw_cuisine_direction}' "
             "— used cuisine/general preferences instead."
@@ -2691,9 +2791,14 @@ def get_meal_suggestions(cuisine_direction: str = "", constraints: str = "") -> 
         cuisine_direction or activity.get("cuisine_direction"),
         eating_out_days=eating_out_days,
         named_dishes=named_dishes,
-        home_dishes={**home_dishes, **kept_days},
+        home_dishes={**home_dishes, **kept_days, **pinned},
     )
-    dish_placements = {d: n for d, n in selected.items() if n in (named_dishes or [])}
+    dish_placements = {d: n for d, n in selected.items()
+                       if isinstance(n, str) and (n in (named_dishes or []) or pinned.get(d) == n)}
+    not_placed = [n for n in (named_dishes or []) if n not in dish_placements.values()]
+    if requested_dishes is not None:
+        # Explicit asks survive later rebuilds, like swap_meal picks
+        activity["chosen_days"] = {**activity.get("chosen_days", {}), **dish_placements}
     activity["selected_meals"] = selected
     activity["state"] = "awaiting_meal_approval"
     _save_activity(activity)
@@ -2732,6 +2837,10 @@ def get_meal_suggestions(cuisine_direction: str = "", constraints: str = "") -> 
         result["home_dish_notes"] = home_dish_notes
     if kept_days:
         result["kept_days"] = kept_days
+    if not_found:
+        result["not_found"] = not_found
+    if not_placed:
+        result["not_placed"] = not_placed
     if queue_recipes_included:
         result["queue_recipes_included"] = queue_recipes_included
     return result
@@ -2839,6 +2948,8 @@ def swap_meal(day: str, reason: str, replacement: str = "", cuisine_direction: s
 
     selected = dict(activity.get("selected_meals", {}))
     outgoing = selected.get(day)
+    outgoing_names = _day_meals(outgoing)  # a night can hold two recipes (set_night add)
+    outgoing_label = " + ".join(outgoing_names) or None
     filter_notes = []
 
     # A "clear this day" request (no replacement wanted) previously fell through
@@ -2875,7 +2986,7 @@ def swap_meal(day: str, reason: str, replacement: str = "", cuisine_direction: s
     if replacement:
         key = _find_recipe_key(replacement, all_recipes)
         if not (confirmed and key):
-            ask = _confirm_recipe(replacement, all_recipes, day=day, outgoing_recipe=outgoing)
+            ask = _confirm_recipe(replacement, all_recipes, day=day, outgoing_recipe=outgoing_label)
             if ask:
                 return ask
             return {"error": f"Recipe '{replacement}' not found. Please check the name and try again. "
@@ -2890,13 +3001,13 @@ def swap_meal(day: str, reason: str, replacement: str = "", cuisine_direction: s
         name_m = re.search(r'\bto\s+(.{4,})', reason.lower())
         if name_m:
             parsed_name = name_m.group(1).strip().rstrip(" .,")
-            ask = _confirm_recipe(parsed_name, all_recipes, day=day, outgoing_recipe=outgoing)
+            ask = _confirm_recipe(parsed_name, all_recipes, day=day, outgoing_recipe=outgoing_label)
             if ask:
                 return ask
 
     if not replacement:
         # Exclude every recipe already in the plan (including outgoing — we want something different)
-        currently_selected = set(selected.values())
+        currently_selected = set(_planned(selected))
         candidates = _load_candidates()
         eligible = [c for c in candidates if c["name"] not in currently_selected]
 
@@ -3101,8 +3212,8 @@ def swap_meal(day: str, reason: str, replacement: str = "", cuisine_direction: s
             eligible.sort(key=_swap_score)
 
         # 8. meal_type match (weekend vs weeknight) — soft filter, only if pool survives
-        if outgoing:
-            key = _find_recipe_key(outgoing, all_recipes)
+        if outgoing_names:
+            key = _find_recipe_key(outgoing_names[0], all_recipes)
             if key:
                 target_type = all_recipes[key].get("meal_type", "Weeknight")
                 same_type = [c for c in eligible if c.get("meal_type") == target_type]
@@ -3122,11 +3233,12 @@ def swap_meal(day: str, reason: str, replacement: str = "", cuisine_direction: s
     # candidate_scoring.py. Pre-signoff swaps only ever touched activity state,
     # never recipe_metadata.json, so a recipe swapped out here during planning
     # had no memory of the decline by the following week.
-    if outgoing:
-        outgoing_key = _find_recipe_key(outgoing, all_recipes)
-        if outgoing_key:
-            all_recipes[outgoing_key]["last_declined_date"] = date.today().isoformat()
-            _save_metadata(all_recipes)
+    outgoing_keys = [k for k in (_find_recipe_key(n, all_recipes) for n in outgoing_names
+                                 if n != "Going Out to Eat") if k]
+    for outgoing_key in outgoing_keys:
+        all_recipes[outgoing_key]["last_declined_date"] = date.today().isoformat()
+    if outgoing_keys:
+        _save_metadata(all_recipes)
 
     selected[day] = replacement
     activity["selected_meals"] = selected
@@ -3158,6 +3270,158 @@ def swap_meal(day: str, reason: str, replacement: str = "", cuisine_direction: s
         result["new_recipe_effort"] = new_effort
     if filter_notes:
         result["note"] = " | ".join(filter_notes)
+    return result
+
+
+@mcp.tool()
+def set_night(day: str, recipes: list, mode: str = "replace", allow_duplicate: bool = False) -> dict:
+    """
+    Set one night's dinner(s) to exact recipes, before the menu goes to the partner.
+
+    Args:
+        day:     Sun, Mon, ... Sat (full names fine).
+        recipes: Exact collection titles (case/punctuation aside), never guessed.
+                 With move_from, [] means "everything on that night".
+        mode:    "replace"          -- the night becomes exactly these recipes.
+                                       Recipes that leave the week get the
+                                       decline cooldown, as with swap_meal.
+                 "add"              -- add to what's there (two on one night).
+                 "move_from:<day>"  -- take these recipes off <day> and put them
+                                       here; whatever was here goes to <day>, so
+                                       the two nights trade. No cooldown.
+        allow_duplicate: allow a recipe that's already on another night.
+
+    Returns:
+        {"selected_meals": {day: name or [names]}, "selected_meal_urls": {...},
+         "day": "Tue", "night": name or [names], "mode": "...",
+         "displaced": [names that were on day and aren't now],
+         "source_day": "Mon", "source_night": ... (move only; source_night is
+                       null if that night is now empty)}
+        On error nothing changes: {"error": code, "message": "...", ...}
+          wrong_state        -- only in awaiting_meal_approval ("state" says the current one)
+          bad_day / bad_mode -- unknown day or mode
+          not_found          -- "not_found": [titles] with no exact match
+          not_on_source_day  -- move_from: "missing": [titles] not on that night
+          already_planned    -- "recipe" is already on "on_day" (pass allow_duplicate=True)
+          no_recipes         -- nothing to set
+
+    Every night it touches is recorded in chosen_days, so get_meal_suggestions
+    (a rebuild) keeps it. A "Going Out to Eat" night that gets a recipe stops
+    being an eating-out night, and one that receives "Going Out to Eat" (move)
+    becomes one.
+    """
+    activity = _load_activity()
+    state = activity.get("state")
+    if state != "awaiting_meal_approval":
+        return {"error": "wrong_state", "state": state,
+                "message": "set_night is for building the menu (awaiting_meal_approval). Once it's "
+                           "sent, the partner's replies go through handle_partner_reply; after "
+                           "finalize, use the post-finalize swap."}
+    d = _one_day(day)
+    if not d:
+        return {"error": "bad_day", "message": f"Unknown day {day!r}. Use Sun, Mon, ... Sat."}
+    mode_l = (mode or "replace").strip()
+    src = None
+    if mode_l.lower().startswith("move_from:"):
+        src = _one_day(mode_l.split(":", 1)[1])
+        if not src or src == d:
+            return {"error": "bad_mode", "message": f"move_from needs another day, got {mode!r}."}
+        mode_l = f"move_from:{src}"
+    elif mode_l not in ("replace", "add"):
+        return {"error": "bad_mode", "message": f"Unknown mode {mode!r}: replace, add or move_from:<day>."}
+
+    all_recipes = _load_metadata()
+    if isinstance(recipes, str):
+        recipes = [recipes]
+    keys, missing = [], []
+    for title in recipes or []:
+        key = _find_recipe_key(str(title), all_recipes)
+        if not key:
+            missing.append(str(title))
+        elif key not in keys:
+            keys.append(key)
+    if missing:
+        return {"error": "not_found", "not_found": missing,
+                "message": f"No recipe with exactly these titles: {', '.join(missing)}. Nothing changed."}
+
+    selected = dict(activity.get("selected_meals", {}))
+    if src:
+        src_names = _day_meals(selected.get(src))
+        keys = keys or [n for n in src_names if n != "Going Out to Eat"]
+        absent = [k for k in keys if k not in src_names]
+        if absent:
+            return {"error": "not_on_source_day", "missing": absent,
+                    "message": f"{', '.join(absent)} isn't on {src}. Nothing changed."}
+    if not keys:
+        return {"error": "no_recipes", "message": "No recipes given. Nothing changed."}
+    if not allow_duplicate:
+        for k in keys:
+            for other, value in selected.items():
+                if other not in (d, src) and k in _day_meals(value):
+                    return {"error": "already_planned", "recipe": k, "on_day": other,
+                            "message": f"{k} is already on {other}. Pass allow_duplicate=True "
+                                       "to have it twice. Nothing changed."}
+
+    def _value(names):
+        return names[0] if len(names) == 1 else names
+
+    before = _day_meals(selected.get(d))
+    if mode_l == "add":
+        new = [n for n in before if n != "Going Out to Eat"] + [k for k in keys if k not in before]
+    else:
+        new = list(keys)
+    displaced = [n for n in before if n not in new]
+    selected[d] = _value(new)
+
+    chosen = dict(activity.get("chosen_days", {}))
+    chosen[d] = selected[d]
+    if src:
+        src_new = [n for n in _day_meals(selected.get(src)) if n not in keys] + displaced
+        if src_new:
+            selected[src] = _value(src_new)
+            chosen[src] = selected[src]
+        else:
+            selected.pop(src, None)
+            chosen.pop(src, None)
+
+    # Eating-out bookkeeping for each night touched
+    eating_out = set(activity.get("eating_out_days", []))
+    overrides = set(activity.get("eating_out_overrides", []))
+    for night in [d] + ([src] if src else []):
+        if "Going Out to Eat" in _day_meals(selected.get(night)):
+            eating_out.add(night)
+            overrides.discard(night)
+            chosen.pop(night, None)
+        elif night in eating_out:
+            overrides.add(night)
+    activity["eating_out_days"] = sorted(eating_out)
+    activity["eating_out_overrides"] = sorted(overrides)
+
+    # Replace takes recipes out of the week: same decline cooldown as swap_meal.
+    # Move and add keep every recipe in the week, so nothing is declined.
+    if mode_l == "replace":
+        still_planned = {n for v in _planned(selected) for n in _day_meals(v)}
+        gone = [n for n in displaced if n not in still_planned and n in all_recipes]
+        for n in gone:
+            all_recipes[n]["last_declined_date"] = date.today().isoformat()
+        if gone:
+            _save_metadata(all_recipes)
+
+    activity["selected_meals"] = selected
+    activity["chosen_days"] = chosen
+    _save_activity(activity)
+
+    result = {
+        "selected_meals": selected,
+        "selected_meal_urls": _selected_meal_urls(selected, all_recipes),
+        "day": d,
+        "night": selected[d],
+        "mode": mode_l,
+        "displaced": displaced,
+    }
+    if src:
+        result["source_day"] = src
+        result["source_night"] = selected.get(src)
     return result
 
 
@@ -3220,12 +3484,8 @@ def approve_menu(expected_selected_meals: dict = None) -> dict:
             date_str = dt.strftime("%-m/%-d") if dt else ""
             meals_json.append({"day": f"{day} {date_str}", "recipe": selected[day], "urls": meal_urls[day]})
 
-    cmd = [
-        sys.executable, str(MENUBUILDER_DIR / "send_menu_partner.py"),
-        "--meals", json.dumps(meals_json),
-    ]
     try:
-        result = subprocess.run(cmd, capture_output=True, text=True, timeout=15)
+        result = _send_menu_partner(meals_json)
         if result.returncode == 2:
             # send_menu_partner.py no-op'd (e.g. a stale menu_feedback_pending.json
             # from an earlier/abandoned send) -- exit code 0 either way used to make
@@ -3462,12 +3722,8 @@ def _resend_menu_to_partner(new_selected: dict, week_start: date) -> list:
          "urls": meal_urls[day]}
         for day in DAYS_ORDER if day in new_selected
     ]
-    cmd = [
-        sys.executable, str(MENUBUILDER_DIR / "send_menu_partner.py"),
-        "--meals", json.dumps(meals_json),
-    ]
     try:
-        subprocess.run(cmd, capture_output=True, text=True, timeout=15)
+        _send_menu_partner(meals_json)
     except Exception:
         pass
     return meals_json
@@ -3481,7 +3737,7 @@ def _finalize_or_request_idea_activation(activity: dict) -> dict:
     selected = activity.get("selected_meals", {})
     recipes = _load_metadata()
     ideas_on_menu = [
-        name for name in selected.values()
+        name for name in _planned(selected)
         if (key := _find_recipe_key(name, recipes)) and recipes[key].get("status") == "idea"
     ]
 
@@ -3508,6 +3764,23 @@ def _finalize_or_request_idea_activation(activity: dict) -> dict:
         }
 
     return _do_finalize(activity)
+
+
+def _decline_removed(before: dict, after: dict) -> list:
+    """Give recipes the partner's swap took out of the week the decline cooldown
+    (last_declined_date), as swap_meal does for David's. Without it, a dish she
+    rejected came straight back the next week. Returns the declined names."""
+    still = {n for v in after.values() for n in _day_meals(v)}
+    gone = {n for v in before.values() for n in _day_meals(v)} - still - {"Going Out to Eat"}
+    if not gone:
+        return []
+    recipes = _load_metadata()
+    keys = [k for k in (_find_recipe_key(n, recipes) for n in gone) if k]
+    for k in keys:
+        recipes[k]["last_declined_date"] = date.today().isoformat()
+    if keys:
+        _save_metadata(recipes)
+    return keys
 
 
 def handle_partner_reply(reply: str) -> dict:
@@ -3650,6 +3923,7 @@ def handle_partner_reply(reply: str) -> dict:
 
         if new_selected:
             activity["selected_meals"] = new_selected
+            _decline_removed(selected, new_selected)
             # "Looks good but do X Tuesday" used to finalize on the spot with
             # whatever recipe her words resolved to. A recipe a person names gets
             # confirmed first, so it goes back to her with links like any swap.
@@ -3820,7 +4094,7 @@ def finalize_plan() -> dict:
     # Verify no ideas remain un-activated
     recipes = _load_metadata()
     still_ideas = [
-        name for val in selected.values() for name in _day_meals(val)
+        name for val in _planned(selected) for name in _day_meals(val)
         if (key := _find_recipe_key(name, recipes)) and recipes[key].get("status") == "idea"
     ]
     if still_ideas:
@@ -4466,7 +4740,7 @@ def log_lunch_feedback(recipe: str, sentiment: str, note: str = "") -> dict:
     Returns:
         {"ok": bool, "recipe": str, "times_eaten_lunch": int}
     """
-    data = json.loads(METADATA_PATH.read_text())
+    data = json.loads(_metadata_file().read_text())
     recipes = data["recipes"]
     key = _find_recipe_key(recipe, recipes)
     if not key:
@@ -4482,7 +4756,7 @@ def log_lunch_feedback(recipe: str, sentiment: str, note: str = "") -> dict:
     if sentiment == "disliked":
         r["lunch_suitable"] = False
 
-    METADATA_PATH.write_text(json.dumps(data, indent=2))
+    _metadata_file().write_text(json.dumps(data, indent=2))
 
     # Clear pick from state
     if LUNCH_STATE_FILE.exists():
@@ -4762,6 +5036,51 @@ def set_recipe_image(recipe_name: str, image_b64: str, mime_type: str = "image/j
     }
 
 
+_SANDBOXED_PATHS = ("WEEKLYPLAN_DIR", "FEEDBACK_CURRENT_FILE", "ACTIVITY_FILE", "OUTBOX_DIR",
+                    "PENDING_FILE", "LUNCH_STATE_FILE", "MENU_QUEUE_FILE", "RECIPES_DIR",
+                    "RECIPE_IMAGES_DIR", "CONDIMENTS_PATH")
+_PROD_PATHS: dict = {}
+
+
+def _point_paths_at(test_dir: Optional[Path]) -> None:
+    """Test mode moves every production path this module writes under test_dir
+    (None restores them). Code that checks _TEST_DIR itself was never the whole
+    story: on Dec 14 2026 a test run texted the partner and rewrote
+    feedback_current.json. intake_checks' condiment paths move too."""
+    import intake_checks
+    g = globals()
+    if not _PROD_PATHS:
+        _PROD_PATHS.update({n: g[n] for n in _SANDBOXED_PATHS})
+        _PROD_PATHS["ic.CONDIMENTS_PATH"] = intake_checks.CONDIMENTS_PATH
+        _PROD_PATHS["ic.CONDIMENTS_DIR"] = intake_checks.CONDIMENTS_DIR
+    if test_dir is None:
+        for n in _SANDBOXED_PATHS:
+            g[n] = _PROD_PATHS[n]
+        intake_checks.CONDIMENTS_PATH = _PROD_PATHS["ic.CONDIMENTS_PATH"]
+        intake_checks.CONDIMENTS_DIR = _PROD_PATHS["ic.CONDIMENTS_DIR"]
+        return
+    state = test_dir / "state"
+    state.mkdir(parents=True, exist_ok=True)
+    (test_dir / "weeklyplan").mkdir(exist_ok=True)
+    (test_dir / "recipes").mkdir(exist_ok=True)
+    g.update({
+        "WEEKLYPLAN_DIR": test_dir / "weeklyplan",
+        "FEEDBACK_CURRENT_FILE": test_dir / "weeklyplan" / "feedback_current.json",
+        "ACTIVITY_FILE": test_dir / "menu_activity.json",
+        "OUTBOX_DIR": test_dir / "outbox",
+        "PENDING_FILE": test_dir / "menu_feedback_pending.json",
+        "LUNCH_STATE_FILE": state / "lunch_state.json",
+        "MENU_QUEUE_FILE": test_dir / "menu_queue.json",
+        "RECIPES_DIR": test_dir / "recipes",
+        "RECIPE_IMAGES_DIR": test_dir / "recipe_images",
+        "CONDIMENTS_PATH": test_dir / "condiments.json",
+    })
+    if not CONDIMENTS_PATH.exists() and _PROD_PATHS["CONDIMENTS_PATH"].exists():
+        CONDIMENTS_PATH.write_text(_PROD_PATHS["CONDIMENTS_PATH"].read_text())
+    intake_checks.CONDIMENTS_PATH = CONDIMENTS_PATH
+    intake_checks.CONDIMENTS_DIR = test_dir / "condiments"
+
+
 @mcp.tool()
 def set_test_mode(enabled: bool) -> dict:
     """
@@ -4788,9 +5107,12 @@ def set_test_mode(enabled: bool) -> dict:
     """
     global _TEST_DIR
     if enabled:
-        test_dir = MENUBUILDER_DIR / "test_output"
-        test_dir.mkdir(exist_ok=True)
-        fresh = _TEST_DIR is None
+        test_dir = _env_test_dir() or MENUBUILDER_DIR / "test_output"
+        test_dir.mkdir(parents=True, exist_ok=True)
+        # MENUBUILDER_TEST_DIR keeps the copies across processes: each bridge
+        # call is a fresh process, and re-copying would drop recipes an earlier
+        # call added.
+        fresh = _TEST_DIR is None and not _env_test_dir()
         test_copy = test_dir / "recipe_metadata_test.json"
         if fresh or not test_copy.exists():
             test_copy.write_text(METADATA_PATH.read_text())
@@ -4802,9 +5124,11 @@ def set_test_mode(enabled: bool) -> dict:
                 if inv_source.exists():
                     inv_test_copy.write_text(inv_source.read_text())
         _TEST_DIR = test_dir
+        _point_paths_at(test_dir)
         return {"ok": True, "mode": "test", "test_dir": str(test_dir)}
     else:
         _TEST_DIR = None
+        _point_paths_at(None)
         return {"ok": True, "mode": "production"}
 
 
@@ -4820,13 +5144,23 @@ def cleanup_test_data() -> dict:
 
     Returns:
         {"ok": True, "cleaned": [list of paths removed]}
+
+    With MENUBUILDER_TEST_DIR set, that directory is cleaned instead, its
+    recipe/inventory copies are re-made from production, and test mode stays
+    on -- turning it off there would point the rest of the call at real files.
     """
     import shutil
     global _TEST_DIR
     _TEST_DIR = None
+    _point_paths_at(None)
 
-    test_dir = MENUBUILDER_DIR / "test_output"
+    test_dir = _env_test_dir() or MENUBUILDER_DIR / "test_output"
     removed = []
+    if _env_test_dir():
+        for name in ("recipe_metadata_test.json", "inventory_test.json"):
+            if (test_dir / name).exists():
+                (test_dir / name).unlink()
+                removed.append(str(test_dir / name))
 
     weeklyplan = test_dir / "weeklyplan"
     if weeklyplan.exists():
@@ -4843,6 +5177,8 @@ def cleanup_test_data() -> dict:
         queue.unlink()
         removed.append(str(queue))
 
+    if _env_test_dir():
+        set_test_mode(True)  # fresh copies, still sandboxed
     return {"ok": True, "cleaned": removed}
 
 
@@ -4912,6 +5248,8 @@ def refresh_partner_recipe_queue(notify_handle: str) -> dict:
         {"status": "started"} once the background worker is launched, or
         {"status": "already_running"} if a refresh is already in flight.
     """
+    if _TEST_DIR:
+        return {"status": "skipped_test_mode"}  # background agent run + texts the partner
     lock_path = Path("/Users/Shared/cooking-state/partner_refresh.lock")
 
     if lock_path.exists():
@@ -4947,6 +5285,46 @@ def refresh_partner_recipe_queue(notify_handle: str) -> dict:
         pass
 
     return {"status": "started"}
+
+
+def _env_test_dir() -> Optional[Path]:
+    """MENUBUILDER_TEST_DIR=<dir>: every process starts in test mode on that
+    directory, keeping its copies between calls. For callers (Keanu's bridge)
+    that start a fresh process per tool call."""
+    d = os.environ.get("MENUBUILDER_TEST_DIR", "").strip()
+    return Path(d) if d else None
+
+
+class _StubAnthropic:
+    """MENUBUILDER_LLM_STUB=<file.json>: model calls return canned text instead
+    of calling the API. The file maps the calling function's name to its answer
+    (a string, or JSON that is sent as text), e.g. {"_claude_swap":
+    [{"day": "Mon", "to": "Pasta e Fagioli"}], "_classify_partner_reply":
+    "swap_request"}. Re-read on every call. A function with no entry gets an
+    exception, which every caller already treats as "model unavailable"."""
+
+    def __init__(self, *args, **kwargs):
+        self.messages = self
+
+    def create(self, **kwargs):
+        import types
+        caller = sys._getframe(1).f_code.co_name
+        answers = json.loads(Path(os.environ["MENUBUILDER_LLM_STUB"]).read_text())
+        if caller not in answers:
+            raise RuntimeError(f"MENUBUILDER_LLM_STUB has no answer for {caller}")
+        ans = answers[caller]
+        text = ans if isinstance(ans, str) else json.dumps(ans)
+        return types.SimpleNamespace(
+            content=[types.SimpleNamespace(type="text", text=text)],
+            stop_reason="end_turn",
+            usage=types.SimpleNamespace(input_tokens=0, output_tokens=0))
+
+
+if _env_test_dir():
+    set_test_mode(True)
+if os.environ.get("MENUBUILDER_LLM_STUB"):
+    import anthropic as _anthropic_mod
+    _anthropic_mod.Anthropic = _StubAnthropic
 
 
 if __name__ == "__main__":

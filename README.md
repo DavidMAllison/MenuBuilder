@@ -48,7 +48,7 @@ restart_mcp.sh                # Kill stale menu_server.py MCP subprocess(es) so 
 ruff.toml                     # Lint config (pyflakes F + pycodestyle E4/E7/E9)
 requirements.txt              # Pinned dependency versions
 process_feedback_queue.py     # Drain SMS feedback queue into feedback_current.json
-meal_swap.py                  # Post-finalize swaps (Keanu calls directly): execute_swap (a recipe it adds gets a complete entry + intake checks; rebuilds the shopping CSV from the plan) and reorder_days (switch two nights, no decline cooldown, calendar-only resync)
+meal_swap.py                  # Post-finalize swaps (Keanu calls directly): execute_swap (a recipe it adds gets a complete entry + intake checks; rebuilds the shopping CSV from the plan) and reorder_days (switch two nights, no decline cooldown, calendar-only resync). Refuses under MENUBUILDER_TEST_DIR (no sandbox mode)
 plan_utils.py                 # Shared by the MCP server, Review UI and meal_swap: current_plan_file (which week counts as "this week" -- covering today, else upcoming, else none -- an ended week is never "this week"), find_recipe_key (exact apart from case/punctuation — never guesses), name_candidates (what a typed name could mean, for confirming with a person), build_shopping_csv, day-before marinade reminders, is_condiment_title (sauce vs dinner, for the agent pipeline and suggest_meals)
 recipe_fetch.py               # Shared recipe-page fetch for every intake path (MCP server, meal_swap, intake_checks): ld+json Recipe → title/time/servings/ingredients/steps, HTML-decoded
 send_menu_partner.py          # Send weekly menu to partner for approval via Keanu
@@ -89,6 +89,8 @@ meal_calendar_sync.py         # Writes the week's meal plan into iCloud Calendar
 run_shopping_list.sh          # Manual terminal fallback for shopping_list_sync.py
 run_meal_calendar.sh          # Manual terminal fallback for meal_calendar_sync.py
 test_eventkit_sync.py         # Validates EventKit sync scripts (idempotency, real writes) outside the full smoketest
+test_workflow.py              # Pre-push regression suite. No real API calls unless --live-llm (model calls are blocked or mocked)
+sandbox_guard_week.py         # One fake week through the sandbox (run by test_workflow's check_sandbox_sealed, which fails if any file outside the sandbox changes)
 WeeklyShoppingList_backup.applescript # Retired AppleScript source for WeeklyShoppingList.app — kept as manual fallback only, EventKit sync is primary
 WeeklyMealCalendar_backup.applescript # Retired AppleScript source for WeeklyMealCalendar.app — kept as manual fallback only, EventKit sync is primary
 recipe_review/
@@ -218,3 +220,10 @@ Apple Events timeouts). Those two apps and their AppleScript sources
 | `active` | In rotation, `.md` file exists |
 | `idea` | Staged for trial, not yet tried |
 | `disliked` | Tried, didn't work — kept as tombstone |
+
+## Test mode (sandbox)
+
+- `set_test_mode(True)`, or `MENUBUILDER_TEST_DIR=<dir>` for callers that start a new process per call (Keanu's bridge): every state, plan, feedback, queue, recipe and condiment path moves under the sandbox; copies there persist between processes.
+- Nothing is texted in test mode: menus and "plan ready" texts are recorded in `<sandbox>/outbox_log.jsonl`. The feedback-queue drain and partner recipe refresh are skipped; `meal_swap.py` refuses.
+- `MENUBUILDER_LLM_STUB=<file.json>` answers model calls by calling-function name (e.g. `{"_classify_partner_reply": "swap_request"}`); a function with no entry fails as if the model were unavailable. No API spend.
+- `cleanup_test_data()` wipes the sandbox; under `MENUBUILDER_TEST_DIR` it re-copies production data and stays in test mode.

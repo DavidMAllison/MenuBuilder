@@ -99,6 +99,15 @@ def _week_ended(target: date, today: Optional[date] = None) -> bool:
     return week_saturday < (today or date.today())
 
 
+def _sandbox_refusal() -> Optional[dict]:
+    """meal_swap edits the real finalized plan, shopping list and calendar and
+    has no test mode, so it refuses to run under MenuBuilder's sandbox setting."""
+    if os.environ.get("MENUBUILDER_TEST_DIR"):
+        return {"success": False, "error": "test_mode",
+                "message": "Post-finalize swaps edit the real plan; they don't run under MENUBUILDER_TEST_DIR."}
+    return None
+
+
 def _week_ended_result(day: str) -> dict:
     return {"success": False, "error": "week_ended",
             "message": f"{day} is in a week that has already ended. Only this week's or an "
@@ -378,6 +387,9 @@ def execute_swap(
                           "options": [{"recipe", "url"}]} without changing anything. Ask
                           them, then call again with the exact name and confirmed=True.
     """
+    refusal = _sandbox_refusal()
+    if refusal:
+        return refusal
     cfg = _cfg()
     github_base = cfg.get("github_pages_base_url", "")
 
@@ -593,6 +605,9 @@ def reorder_days(day_a: str, day_b: str) -> dict:
     didn't get started. Both meals are still cooked, so unlike execute_swap there's
     no decline cooldown and no "skipped" feedback. Two execute_swap calls did all
     of that, and lost shopping rows besides (Oct 27 2026)."""
+    refusal = _sandbox_refusal()
+    if refusal:
+        return refusal
     target_a, target_b = _parse_day_to_date(day_a), _parse_day_to_date(day_b)
     if not target_a or not target_b:
         return {"success": False, "message": f"Could not parse days: {day_a!r}, {day_b!r}"}

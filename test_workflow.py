@@ -26,6 +26,27 @@ srv = _ilu.module_from_spec(_spec)
 sys.modules["menu_server"] = srv
 _spec.loader.exec_module(srv)
 
+# No real API calls from tests unless --live-llm: they cost money on every
+# run. Tests that need a model answer mock anthropic.Anthropic themselves.
+if "--live-llm" not in sys.argv:
+    import anthropic as _anthropic
+
+    class _NoLiveAPI:
+        """Constructing a client is fine (some modules do it at import); any
+        call through it raises."""
+        def __init__(self, *args, **kwargs):
+            pass
+
+        def __getattr__(self, name):
+            return self
+
+        def __call__(self, *args, **kwargs):
+            raise RuntimeError("test_workflow: real API calls are off (pass --live-llm)")
+
+        def create(self, *args, **kwargs):
+            raise RuntimeError("test_workflow: real API calls are off (pass --live-llm)")
+    _anthropic.Anthropic = _NoLiveAPI
+
 # ── Helpers ───────────────────────────────────────────────────────────────────
 
 _COLOR = sys.stdout.isatty()
@@ -551,7 +572,8 @@ def check_not_cooked_phrases():
 def check_add_to_menu_queue():
     """add_to_menu_queue writes the test-dir queue in Review UI entry format."""
     qfile = srv._TEST_DIR / "menu_queue.json"
-    prod_before = srv.MENU_QUEUE_FILE.read_text() if srv.MENU_QUEUE_FILE.exists() else None
+    prod_queue = srv._PROD_PATHS.get("MENU_QUEUE_FILE", srv.MENU_QUEUE_FILE)  # srv's name points into the sandbox
+    prod_before = prod_queue.read_text() if prod_queue.exists() else None
     qfile.unlink(missing_ok=True)
     recipes = srv._load_metadata()
     title = next(k for k, v in recipes.items() if v.get("status") == "active")
@@ -571,7 +593,7 @@ def check_add_to_menu_queue():
           srv.add_to_menu_queue(title="Zzz No Such Recipe").get("error") == "not_found")
     check("queue: bad day -> invalid_day",
           srv.add_to_menu_queue(title=title, day="Sunny").get("error") == "invalid_day")
-    prod_after = srv.MENU_QUEUE_FILE.read_text() if srv.MENU_QUEUE_FILE.exists() else None
+    prod_after = prod_queue.read_text() if prod_queue.exists() else None
     check("queue: production menu_queue.json untouched", prod_before == prod_after)
     qfile.unlink(missing_ok=True)
 
@@ -874,6 +896,194 @@ def check_swap_ended_week():
           ms._parse_day_to_date("Sun 1/3", date(2026, 12, 28)) == date(2027, 1, 3))
 
 
+def _free_weeknight_recipes(n, exclude=()):
+    recipes = srv._load_metadata()
+    planned = {x for v in srv._load_activity().get("selected_meals", {}).values() for x in srv._day_meals(v)}
+    out = [k for k, v in recipes.items()
+           if v.get("status") == "active" and v.get("times_cooked", 0) > 0
+           and not v.get("needs_review") and not v.get("recommend_hold")
+           and str(v.get("meal_type", "")).lower() == "weeknight"
+           and k not in planned and k not in exclude]
+    return out[:n]
+
+
+def check_requested_dishes():
+    """requested_dishes: exact titles, a day pins the night, misses are reported
+    (never guessed), no model call, and a later rebuild keeps them."""
+    from unittest import mock
+    a, b, c = _free_weeknight_recipes(3)
+    req = [{"recipe": a.lower(), "day": "Wednesday"}, {"recipe": b, "day": ""},
+           {"recipe": "Zz No Such Dish", "day": ""}, {"recipe": c, "day": "Wed"},
+           {"recipe": c, "day": "Funday"}]
+    with mock.patch("anthropic.Anthropic", side_effect=AssertionError("no model call expected")):
+        res = srv.get_meal_suggestions(requested_dishes=req)
+    sel = res.get("selected_meals", {})
+    check("requested: day-pinned dish on its night", sel.get("Wed") == a, f"Wed={sel.get('Wed')!r}")
+    check("requested: unpinned dish gets a night", b in sel.values(), str(sel))
+    reasons = {(x["recipe"], x["reason"].split()[0]) for x in res.get("not_found", [])}
+    check("requested: misses reported, not guessed",
+          ("Zz No Such Dish", "no") in reasons and (c, "Wed") in reasons and (c, "unknown") in reasons
+          and c not in sel.values(), str(res.get("not_found")))
+    check("requested: dish_placements lists both",
+          res.get("dish_placements", {}).get("Wed") == a and b in res.get("dish_placements", {}).values(),
+          str(res.get("dish_placements")))
+    with mock.patch("anthropic.Anthropic", side_effect=AssertionError("no model call expected")):
+        again = srv.get_meal_suggestions(requested_dishes=[])
+    check("requested: a rebuild keeps requested nights",
+          again["selected_meals"].get("Wed") == a and b in again["selected_meals"].values(), str(again["selected_meals"]))
+
+
+def check_set_night():
+    """set_night: add / move / replace, exact titles, cooldown only on replace,
+    errors change nothing."""
+    from unittest import mock
+    today = date.today().isoformat()
+    sel = srv._load_activity()["selected_meals"]
+    days = [d for d in ("Mon", "Tue", "Thu", "Fri") if isinstance(sel.get(d), str) and sel[d] != "Going Out to Eat"]
+    if len(days) < 3:
+        check("set_night: enough planned nights to test", False, str(sel))
+        return
+    d_add, d_move, d_rep = days[:3]
+    new1, new2 = _free_weeknight_recipes(2)
+    recipes = srv._load_metadata()
+    decl_before = {k: recipes[k].get("last_declined_date") for k in (sel[d_move], sel["Wed"])}
+
+    r = srv.set_night(d_add, [new1.upper()], mode="add")
+    check("set_night add: two on one night", r.get("night") == [sel[d_add], new1], str(r))
+
+    r = srv.set_night(d_move, [], mode="move_from:Wed")
+    check("set_night move: nights trade",
+          r.get("night") == sel["Wed"] and r.get("source_day") == "Wed" and r.get("source_night") == sel[d_move], str(r))
+    recipes = srv._load_metadata()
+    check("set_night move: no cooldown on moved dishes",
+          all(recipes[k].get("last_declined_date") == v for k, v in decl_before.items()), "")
+
+    out = sel[d_rep]
+    r = srv.set_night(d_rep, [new2])
+    check("set_night replace: night replaced", r.get("night") == new2 and r.get("displaced") == [out], str(r))
+    check("set_night replace: outgoing gets cooldown", srv._load_metadata()[out].get("last_declined_date") == today)
+    chosen = srv._load_activity().get("chosen_days", {})
+    check("set_night: touched nights kept by rebuilds",
+          all(d in chosen for d in (d_add, d_move, "Wed", d_rep)), str(chosen))
+
+    snap = json.dumps(srv._load_activity()["selected_meals"], sort_keys=True)
+    errs = [srv.set_night("Sat", ["Zz No Such Dish"]).get("error"),
+            srv.set_night("Sat", [new2]).get("error"),
+            srv.set_night("Someday", [new1]).get("error"),
+            srv.set_night("Sat", [new1], mode="move_from:Sat").get("error"),
+            srv.set_night("Sat", ["x"], mode="sideways").get("error")]
+    with mock.patch.object(srv, "_load_activity", return_value={"state": "awaiting_partner_signoff"}):
+        errs.append(srv.set_night("Sat", [new1]).get("error"))
+    check("set_night: errors", errs == ["not_found", "already_planned", "bad_day", "bad_mode", "bad_mode", "wrong_state"], str(errs))
+    check("set_night: errors change nothing",
+          json.dumps(srv._load_activity()["selected_meals"], sort_keys=True) == snap)
+
+
+def check_partner_decline():
+    """Dishes the partner's swap removes get the decline cooldown."""
+    from unittest import mock
+    store = {"Zz Out": {"status": "active"}, "Zz Stay": {"status": "active"}, "Zz In": {"status": "active"}}
+    with mock.patch.object(srv, "_load_metadata", side_effect=lambda: store), \
+         mock.patch.object(srv, "_save_metadata"):
+        got = srv._decline_removed({"Mon": "Zz Out", "Tue": ["Zz Stay"], "Wed": "Going Out to Eat"},
+                                   {"Mon": "Zz In", "Tue": "Zz Stay"})
+    check("partner swap: removed dish declined", got == ["Zz Out"]
+          and store["Zz Out"].get("last_declined_date") == date.today().isoformat()
+          and "last_declined_date" not in store["Zz Stay"], str(got))
+
+
+def check_env_test_mode():
+    """MENUBUILDER_TEST_DIR + MENUBUILDER_LLM_STUB, the way Keanu's bridge calls
+    MenuBuilder: a fresh process per call stays sandboxed, keeps earlier calls'
+    data, and model calls get canned answers."""
+    import os
+    import subprocess
+    import tempfile
+    tmp = Path(tempfile.mkdtemp())
+    stub = tmp / "stub.json"
+    stub.write_text(json.dumps({"_classify_partner_reply": "swap_request"}))
+    env = {**os.environ, "MENUBUILDER_TEST_DIR": str(tmp / "sandbox"), "MENUBUILDER_LLM_STUB": str(stub)}
+    code = ("import importlib.util as u,sys,json;"
+            "s=u.spec_from_file_location('menu_server','mcp/menu_server.py');m=u.module_from_spec(s);"
+            "sys.modules['menu_server']=m;s.loader.exec_module(m);"
+            "r=m._load_metadata();k=next(iter(r));")
+    first = code + "r[k]['zz_marker']=1;m._save_metadata(r);print(m._TEST_DIR)"
+    second = code + ("print(json.dumps([r[k].get('zz_marker'), m._classify_partner_reply('change monday'),"
+                     " m._claude_swap('change all', {'Mon': 'X'}, None)]))")
+    def run(c):
+        return subprocess.run([sys.executable, "-c", c], cwd=PROJECT, env=env,
+                              capture_output=True, text=True, timeout=120)
+    p1, p2 = run(first), run(second)
+    check("env test mode: sandbox dir used", p1.stdout.strip().endswith("sandbox"), p1.stdout + p1.stderr[-300:])
+    out = json.loads(p2.stdout.strip().splitlines()[-1]) if p2.returncode == 0 else None
+    check("env test mode: data kept across processes; stub answers; missing stub degrades",
+          out == [1, "swap_request", None], f"{out} {p2.stderr[-300:]}")
+
+
+def _snapshot(roots):
+    """{path: (mtime_ns, size)} for every file AND directory under roots. A
+    directory's mtime moves when a file is created or deleted in it, so a spool
+    file written and consumed (Keanu's outbox) still shows up."""
+    import os
+    snap = {}
+    for root in roots:
+        root = Path(root)
+        if root.is_file():
+            st = root.stat()
+            snap[str(root)] = (st.st_mtime_ns, st.st_size)
+            continue
+        if not root.exists():
+            snap[str(root)] = None
+            continue
+        for dirpath, dirnames, filenames in os.walk(root):
+            for name in [""] + filenames:
+                fp = os.path.join(dirpath, name) if name else dirpath
+                try:
+                    st = os.stat(fp)
+                    snap[fp] = (st.st_mtime_ns, st.st_size)
+                except FileNotFoundError:
+                    pass
+    return snap
+
+
+def check_sandbox_sealed():
+    """A full fake week under MENUBUILDER_TEST_DIR changes nothing outside the
+    sandbox and texts no one. Dec 14 2026: a sandbox approve_menu texted the
+    partner a fake menu and rewrote feedback_current.json. Model calls are
+    stubbed (MENUBUILDER_LLM_STUB) -- no API spend."""
+    import os
+    import subprocess
+    import tempfile
+    tmp = Path(tempfile.mkdtemp())
+    stub = tmp / "stub.json"
+    stub.write_text(json.dumps({"_classify_partner_reply": "swap_request"}))
+    watched = [srv._PROD_PATHS.get("WEEKLYPLAN_DIR", srv.WEEKLYPLAN_DIR).parent,   # cooking-state
+               srv.METADATA_PATH.parent,                                         # Dropbox cooking
+               Path("/Users/Shared/sms-assistant/menu_feedback_pending.json"),
+               Path("/Users/Shared/sms-assistant/menu_feedback_response.json")]
+    before = _snapshot(watched)
+    env = {**os.environ, "MENUBUILDER_TEST_DIR": str(tmp / "sandbox"), "MENUBUILDER_LLM_STUB": str(stub)}
+    proc = subprocess.run([sys.executable, str(PROJECT / "sandbox_guard_week.py")], cwd=PROJECT, env=env,
+                          capture_output=True, text=True, timeout=300)
+    after = _snapshot(watched)
+    changed = sorted(k for k in set(before) | set(after) if before.get(k) != after.get(k))
+    check("sandbox week: ran to the end", proc.returncode == 0, proc.stderr[-800:])
+    check("sandbox week: nothing outside the sandbox changed", not changed, "\n".join(changed[:20]))
+    if proc.returncode != 0:
+        return
+    out = json.loads(proc.stdout.strip().splitlines()[-1])
+    steps = out["steps"]
+    want = {"start": "awaiting_meal_logging", "log": "awaiting_suggestions", "approve": "awaiting_partner_signoff",
+            "partner_swap": True, "partner_approve": "complete", "current_plan": True, "update_plan_meal": True,
+            "partner_refresh": "skipped_test_mode", "meal_swap": "test_mode", "reorder_days": "test_mode"}
+    bad = {k: (steps.get(k), v) for k, v in want.items() if steps.get(k) != v}
+    check("sandbox week: every step behaved", not bad, str(bad))
+    check("sandbox week: two-recipe night survives", isinstance(steps.get("set_night"), list), str(steps.get("set_night")))
+    tos = [e.get("to") for e in out["outbox_log"]]
+    check("sandbox week: texts recorded in the sandbox, not sent",
+          tos.count("partner") >= 2 and any(t not in ("partner",) for t in tos), str(tos))
+
+
 def check_exact_url_intake():
     """An exact source link needs no confirmation -- it IS the recipe."""
     from unittest import mock
@@ -909,9 +1119,10 @@ def run(week_start_str: str, keep: bool) -> int:
 
     activity_data = json.loads((test_dir / "menu_activity.json").read_text())
     check("activity week_start matches", activity_data.get("week_start") == week_start_str)
+    prod_activity = srv._PROD_PATHS["ACTIVITY_FILE"]  # srv.ACTIVITY_FILE points into the sandbox now
     check("production menu_activity.json untouched",
-          not srv.ACTIVITY_FILE.exists() or
-          json.loads(srv.ACTIVITY_FILE.read_text()).get("state") != "awaiting_meal_logging")
+          srv.ACTIVITY_FILE != prod_activity and (not prod_activity.exists() or
+          json.loads(prod_activity.read_text()).get("state") != "awaiting_meal_logging"))
 
     # 3. log_meal_feedback — skip to done immediately (no last-week meals in test)
     result = srv.log_meal_feedback("done")
@@ -955,15 +1166,21 @@ def run(week_start_str: str, keep: bool) -> int:
     check_post_finalize_swaps()
     check_swap_meal_confirm(selected)
     check_swap_ended_week()
+    check_requested_dishes()
+    check_set_night()
+    check_partner_decline()
+    check_env_test_mode()
+    check_sandbox_sealed()
     check_exact_url_intake()
 
     # Weekday-safe only: swap_meal excludes "weekend" meal_type candidates
     # before step 1b ever runs when swap_day isn't Sat/Sun, so a target with
     # meal_type == "weekend" would get filtered out regardless of the Haiku
     # match, making this flaky if picked at random.
+    selected = srv._load_activity()["selected_meals"]  # earlier checks change the plan
     eligible_names = [
         c["name"] for c in srv._load_candidates()
-        if c["name"] not in selected.values()
+        if c["name"] not in srv._planned(selected)
         and str(c.get("meal_type", "")).strip().lower() != "weekend"
     ]
     swap_day = next((d for d in selected if d not in ("Sat", "Sun")), None)
@@ -1019,7 +1236,7 @@ def run(week_start_str: str, keep: bool) -> int:
               f"got {len(csv_lines)} lines")
 
     # Verify production weeklyplan untouched
-    prod_plan = srv.WEEKLYPLAN_DIR / f"mealplan_{week_start_str}.json"
+    prod_plan = srv._PROD_PATHS.get("WEEKLYPLAN_DIR", srv.WEEKLYPLAN_DIR) / f"mealplan_{week_start_str}.json"
     check("production plan file not created", not prod_plan.exists())
 
     # Verify plan JSON structure
@@ -1060,6 +1277,8 @@ def run(week_start_str: str, keep: bool) -> int:
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description="Sandboxed workflow testbed")
+    parser.add_argument("--live-llm", action="store_true",
+                        help="allow real Anthropic API calls (off by default: they cost money)")
     parser.add_argument("--keep", action="store_true",
                         help="Leave test_output/ in place after the run")
     parser.add_argument("--week", default="",
@@ -1074,7 +1293,7 @@ if __name__ == "__main__":
         # The sandbox check asserts no *production* plan gets written for the
         # target week, so skip past any week whose real plan already exists
         # (e.g. pushing after Sunday planning has finalized next Monday's plan).
-        while (srv.WEEKLYPLAN_DIR / f"mealplan_{target.isoformat()}.json").exists():
+        while (srv._PROD_PATHS.get("WEEKLYPLAN_DIR", srv.WEEKLYPLAN_DIR) / f"mealplan_{target.isoformat()}.json").exists():
             target += timedelta(days=7)
         args.week = target.isoformat()
 

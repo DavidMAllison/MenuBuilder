@@ -2,6 +2,15 @@
 
 ## Dec 2026
 
+### Sunday flow tools for Keanu + a sealed test mode (Dec 14 2026)
+- `get_meal_suggestions(requested_dishes=[{"recipe", "day"}])`: exact titles only; a day pins the night (over eating-out or an earlier pick); misses come back in `not_found` with a reason, unplaceable ones in `not_placed`. With requested_dishes the direction isn't parsed for dishes (no model call). Requested nights are kept by rebuilds
+- `set_night(day, recipes, mode="replace|add|move_from:<day>", allow_duplicate=False)` before signoff: exact titles; add = two on one night; move trades two nights with no cooldown; replace gives outgoing recipes the cooldown. Errors change nothing
+- Partner swaps now give the dishes she removes the decline cooldown (`_decline_removed`)
+- Two-recipe nights no longer crash swap_meal / candidate selection / finalize (`_planned()` everywhere `selected_meals` values were assumed to be strings)
+- Test mode leaked: on Dec 14 a sandbox approve_menu texted the partner a fake menu (send_menu_partner.py ran for real) and rewrote feedback_current.json. Test mode now moves every production path under the sandbox, records texts in `outbox_log.jsonl`, skips the feedback drain and partner refresh, and meal_swap.py refuses. `MENUBUILDER_TEST_DIR` / `MENUBUILDER_LLM_STUB` for per-process callers
+- `check_sandbox_sealed()` runs a full fake week in a child process and fails if any file under cooking-state, the Dropbox cooking folder, or Keanu's pending/response files changes (directory mtimes included, so a consumed outbox file still counts)
+- `test_workflow.py` makes no real API calls unless `--live-llm`
+
 ### Any menu direction quietly favored untagged recipes and skipped the cooldown (Dec 13 2026)
 - `_direction_matches_cuisine("", ...)` was True for every direction ("" is a substring of any string), so the 26 recipes with no cuisine took the top tier whenever a direction was given ("something new", "don't care", "chimichurri pork chops plus random")
 - `_select_meals` also injected never-tried recipes matching the direction; untried recipes were already in the pool, so this only added ones the filters rejected (decline cooldown, cooked within 3 weeks). Quick Green Chicken Chili, swapped out Nov 29, came back Dec 6 and Dec 13; Shrimp Piccata was in 100% of simulated weeks
