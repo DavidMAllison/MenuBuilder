@@ -2,6 +2,11 @@
 
 ## Dec 2026
 
+### Pre-push planner check on real data (Dec 14 2026)
+- `check_planner_real_data()` in `test_workflow.py`: 60 seeded weeks per direction ("", "don't care", "something new", a named dish + "random variety") on the real collection. Fails on any pick on cooldown / cooked within 3 weeks, any week over 2 per cuisine family, any recipe in over a third of weeks, or a direction with under 75% of the no-direction variety
+- Verified against the Dec 13 code + data: fails naming Quick Green Chicken Chili, Shrimp Piccata (60/60 weeks) and Kare Raisu; the no-direction run passes there too, which is why the Nov fix looked fine
+- Offline, no model calls; adds ~10s to the suite
+
 ### Cuisine cleanup + May PDF-migration repair (Dec 14 2026)
 - 31 active recipes got a single cuisine (26 had none, 5 had joined ATK strings like "Chinese, Asia"); every active recipe now maps to a family
 - `cuisine_family_map` (config.json, gitignored): regional Indian cuisines (Kerala, Tamilnadu, Chettinad, South Indian, Goan, Kashmiri, Punjabi, Awadhi, North Indian) -> Indian; Filipino/Indonesian/Uyghur/"Asian" -> Asian; Cajun -> American; Argentinian/Cuban/Peruvian/Caribbean -> new "Latin American" family. Before, each was its own family, so the max-2-per-family rule never applied to them

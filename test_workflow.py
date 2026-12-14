@@ -152,6 +152,49 @@ def check_selection_variety():
     check("selection: picks spread across the pool", len(set(picks)) >= 50, f"{len(set(picks))} distinct")
     check_direction_keeps_filters()
     check_cuisine_name_joined()
+    check_planner_real_data()
+
+
+def check_planner_real_data(weeks=60):
+    """The planner on the REAL collection with the directions David actually
+    sends. Dec 13 2026: any direction let untagged recipes skip the cooldown --
+    the Nov randomness fix had only been measured with no direction. Offline,
+    seeded, no model calls (requested dishes aren't passed, so nothing parses)."""
+    import collections
+    import random as _random
+    from unittest import mock
+    recipes = srv._load_metadata()
+    eligible = {c["name"] for c in srv._load_candidates()}
+    fam_of = {n: (lambda c: srv._CUISINE_FAMILY_MAP.get(c, c))(srv.resolve_cuisine(r, default=""))
+              for n, r in recipes.items()}
+    state = _random.getstate()
+    _random.seed(20261213)
+    results = {}
+    try:
+        with mock.patch.object(srv, "_load_menu_queue", return_value=[]):
+            for d in ("", "don't care", "something new", "chimichurri pork chops plus random variety"):
+                counts, cooled, crowded = collections.Counter(), set(), 0
+                for _ in range(weeks):
+                    sel, _q = srv._select_meals(srv._load_candidates(), [], d or None)
+                    names = srv._planned(sel)
+                    counts.update(names)
+                    cooled |= {n for n in names if n not in eligible and n != "Going Out to Eat"}
+                    fams = collections.Counter(fam_of.get(n, "") for n in names)
+                    crowded += any(v > 2 for f, v in fams.items() if f)
+                results[d] = (counts, cooled, crowded)
+    finally:
+        _random.setstate(state)
+    base = len(results[""][0])
+    for d, (counts, cooled, crowded) in results.items():
+        label = d or "(none)"
+        top, top_n = counts.most_common(1)[0]
+        check(f"planner real data [{label}]: no recipe on cooldown/recently cooked",
+              not cooled, ", ".join(sorted(cooled)[:5]))
+        check(f"planner real data [{label}]: max 2 per cuisine family", crowded == 0, f"{crowded}/{weeks} weeks")
+        check(f"planner real data [{label}]: no recipe in over a third of weeks",
+              top_n <= weeks // 3, f"{top!r} in {top_n}/{weeks} weeks")
+        check(f"planner real data [{label}]: variety close to no direction",
+              len(counts) >= 0.75 * base, f"{len(counts)} distinct vs {base} with no direction")
 
 
 def check_cuisine_name_joined():
