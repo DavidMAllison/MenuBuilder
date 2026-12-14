@@ -2,6 +2,12 @@
 
 ## Dec 2026
 
+### Cuisine cleanup + May PDF-migration repair (Dec 14 2026)
+- 31 active recipes got a single cuisine (26 had none, 5 had joined ATK strings like "Chinese, Asia"); every active recipe now maps to a family
+- `cuisine_family_map` (config.json, gitignored): regional Indian cuisines (Kerala, Tamilnadu, Chettinad, South Indian, Goan, Kashmiri, Punjabi, Awadhi, North Indian) -> Indian; Filipino/Indonesian/Uyghur/"Asian" -> Asian; Cajun -> American; Argentinian/Cuban/Peruvian/Caribbean -> new "Latin American" family. Before, each was its own family, so the max-2-per-family rule never applied to them
+- `cuisine_name(value, known=...)` splits joined strings and keeps the first known cuisine, so ATK intake stops creating one-off families
+- PDF migration audit: 12 of the 14 live recipes were intact (condensed, not cut). Homemade Pizza and Homemade Pizza Rolls rewritten (cut-off steps, tips merged into the last step, cook time in the title); both now `Claude (original)` -- the pizza's Serious Eats pan-pizza attribution didn't match its content -- and got `ingredients_raw`. Short ribs: doubled "1. 1." removed, time corrected to 8-9 hours slow cooking. Pages a1596fb
+
 ### Sunday flow tools for Keanu + a sealed test mode (Dec 14 2026)
 - `get_meal_suggestions(requested_dishes=[{"recipe", "day"}])`: exact titles only; a day pins the night (over eating-out or an earlier pick); misses come back in `not_found` with a reason, unplaceable ones in `not_placed`. With requested_dishes the direction isn't parsed for dishes (no model call). Requested nights are kept by rebuilds
 - `set_night(day, recipes, mode="replace|add|move_from:<day>", allow_duplicate=False)` before signoff: exact titles; add = two on one night; move trades two nights with no cooldown; replace gives outgoing recipes the cooldown. Errors change nothing

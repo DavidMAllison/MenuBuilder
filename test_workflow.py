@@ -151,6 +151,18 @@ def check_selection_variety():
     check("selection: proven recipes get picked", proven >= len(picks) // 5, f"{proven}/{len(picks)}")
     check("selection: picks spread across the pool", len(set(picks)) >= 50, f"{len(set(picks))} distinct")
     check_direction_keeps_filters()
+    check_cuisine_name_joined()
+
+
+def check_cuisine_name_joined():
+    """ATK sends one joined string ("Chinese, Asia"); intake keeps one known cuisine."""
+    from plan_utils import cuisine_name
+    fam = {"Chinese": "Asian", "Mexican": "Mexican", "American": "American"}
+    cases = [("Chinese, Asia", "Chinese"), ("Mexican, American, Latin America & Caribbean, US & Canada", "Mexican"),
+             ("Southwest (Tex-Mex), American", "American"), (["Chinese", "Taiwanese"], "Chinese"),
+             ("Fusion", "Fusion"), ("", ""), (None, "")]
+    bad = [(v, cuisine_name(v, known=fam), want) for v, want in cases if cuisine_name(v, known=fam) != want]
+    check("cuisine_name: joined strings reduced to one known cuisine", not bad, str(bad))
 
 
 def check_direction_keeps_filters():

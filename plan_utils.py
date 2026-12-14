@@ -252,14 +252,24 @@ _ING_ALIASES: dict[str, str] = {
 }
 
 
-def cuisine_name(value) -> str:
+def cuisine_name(value, known=None) -> str:
     """One cuisine string for recipe_metadata.json. ld+json recipeCuisine can be a
-    list (butterjoykitchen: ["Chinese", "Taiwanese"]); keep the first -- variety
-    rules map one cuisine to a family, and readers (Keanu's similarity check)
-    join it as a string."""
+    list (butterjoykitchen: ["Chinese", "Taiwanese"]) or one joined string (ATK:
+    "Chinese, Asia", "Mexican, American, Latin America & Caribbean, US & Canada")
+    -- variety rules map one cuisine to a family, and readers (Keanu's similarity
+    check) join it as a string. Keeps the first part found in `known` (the
+    cuisine family map), else the first part."""
     if isinstance(value, (list, tuple)):
-        value = next((v for v in value if isinstance(v, str) and v.strip()), "")
-    return value.strip() if isinstance(value, str) else ""
+        parts = [v for v in value if isinstance(v, str)]
+    elif isinstance(value, str):
+        parts = re.split(r"[,;/]", value)
+    else:
+        return ""
+    parts = [p.strip() for p in parts if p and p.strip()]
+    if not parts:
+        return ""
+    known_lower = {k.lower(): k for k in (known or ())}
+    return next((known_lower[p.lower()] for p in parts if p.lower() in known_lower), parts[0])
 
 
 def canonical_ing(name: str) -> str:

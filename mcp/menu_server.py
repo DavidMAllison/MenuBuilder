@@ -466,7 +466,7 @@ def _classify_and_write(
             "url": source_url,
             "filename": md_path.name,
             "time": time_str,
-            "cuisine": cuisine_name(fetched_data.get("cuisine")),
+            "cuisine": cuisine_name(fetched_data.get("cuisine"), known=_CUISINE_FAMILY_MAP),
             "health": health,
             "meal_type": "Weekend" if mins > 60 else "Weeknight",
             "times_cooked": 0,
