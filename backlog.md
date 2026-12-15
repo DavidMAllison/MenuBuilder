@@ -236,4 +236,6 @@
 - `@mcp.tool()` back on `get_prep_guide` (was on `_tomorrow_head_start` since 5aeee72).
 - SMS intake now classifies prep; failed calls leave the keys out so `backfill_prep.py` retries; titles matched loosely.
 - Backfilled 61 recipes that had never been classified.
-- **Open**: 78 recipes are classified with an empty prep list -- spot-check a sample. The prompt only sees the first 5 steps and 8 ingredients, so long recipes get thin lists (Paprika Chicken: one item).
+- The 78 "empty" lists were old failed calls saved as empty; reclassified Dec 15 2026 with the whole recipe in the prompt. 350/353 active recipes have prep; the 3 empty ones are simple salads/sautes.
+- Classifier answers now matched by recipe number (the model shortens and re-quotes titles); `_norm_name` folds accents (a decomposed "Sautéed" key never matched).
+- **Open**: lists from before the whole-recipe prompt can be thin (Paprika Chicken: one item). Rerun with full context if they come up short.

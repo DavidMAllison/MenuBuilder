@@ -41,7 +41,7 @@ if not os.environ.get("ANTHROPIC_API_KEY"):
                 os.environ["ANTHROPIC_API_KEY"] = line.split("=", 1)[1].strip()
                 break
 
-BATCH_SIZE = 15
+BATCH_SIZE = 8  # whole recipes go in; keep each answer well inside max_tokens
 
 
 def _build_recipe_dict(name: str, entry: dict) -> dict:
@@ -77,6 +77,21 @@ def main():
     metadata = json.loads(METADATA_PATH.read_text())
     recipes  = metadata.get("recipes", metadata)
 
+    # Before the candidate scan: a saved preview is written as-is, even for
+    # recipes that already have a (possibly empty) prep list.
+    if args.from_file:
+        saved = json.loads(Path(args.from_file).read_text())
+        applied = 0
+        for name, data in saved.items():
+            if name in recipes:
+                recipes[name]["prep_components"] = data.get("prep_components", [])
+                recipes[name]["prep_notes"]      = data.get("prep_notes", "")
+                applied += 1
+        metadata["last_updated"] = date.today().isoformat()
+        METADATA_PATH.write_text(json.dumps(metadata, indent=2, ensure_ascii=False), encoding="utf-8")
+        print(f"Wrote saved prep for {applied}/{len(saved)} recipes from {args.from_file}.")
+        return
+
     # Find all active recipes missing prep data
     candidates = [
         (name, entry)
@@ -94,19 +109,6 @@ def main():
 
     if not candidates:
         print("Nothing to do.")
-        return
-
-    if args.from_file:
-        saved = json.loads(Path(args.from_file).read_text())
-        applied = 0
-        for name, data in saved.items():
-            if name in recipes:
-                recipes[name]["prep_components"] = data.get("prep_components", [])
-                recipes[name]["prep_notes"]      = data.get("prep_notes", "")
-                applied += 1
-        metadata["last_updated"] = date.today().isoformat()
-        METADATA_PATH.write_text(json.dumps(metadata, indent=2, ensure_ascii=False), encoding="utf-8")
-        print(f"Wrote saved prep for {applied}/{len(saved)} recipes from {args.from_file}.")
         return
 
     # Process in batches

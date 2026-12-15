@@ -847,6 +847,16 @@ def check_prep_guide():
         content=[types.SimpleNamespace(text=reply)])))
     got = prep_utils.classify_prep_single("Zzz \u201cCreamy\u201d Thighs", ["x"], ["y"], client=fake)
     check("prep: answer matched back to a curly-quoted title", got.get("prep_components") == ["Make salsa"], got)
+    reply = json.dumps([{"id": 1, "title": "Zzz Zozzona", "prep_components": ["Grate pecorino"], "prep_notes": ""}])
+    got = prep_utils.classify_prep_single("Zzz Zozzona (Carbonara and amatriciana)", ["x"], ["y"], client=fake)
+    check("prep: answer matched by number when the title comes back shortened",
+          got.get("prep_components") == ["Grate pecorino"], got)
+    import unicodedata
+
+    from plan_utils import find_recipe_key
+    nfd = {unicodedata.normalize("NFD", "Zzz Sautéed Chicken"): {}}
+    check("lookup: accents folded (decomposed key, composed or plain name)",
+          find_recipe_key("Zzz Sautéed Chicken", nfd) and find_recipe_key("zzz sauteed chicken", nfd))
     for f in ("Zzz_Prep_Chicken.md", "Zzz_Prep_Fail.md"):
         (srv._TEST_DIR / f).unlink(missing_ok=True)
 

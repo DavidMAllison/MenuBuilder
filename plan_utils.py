@@ -12,6 +12,7 @@ import difflib
 import io
 import json
 import re
+import unicodedata
 from datetime import date, timedelta
 from pathlib import Path
 
@@ -78,6 +79,9 @@ def current_plan_file(plan_dir: Path, today: Optional[date] = None) -> Optional[
 def _norm_name(s: str) -> str:
     # Drop plan annotations ("[Heart-Healthy] *NEW*"), then punctuation, so
     # "Honey Tahini" == "Honey-Tahini" and "&" == "and" differences don't matter.
+    # Accents folded: some keys are stored decomposed (e + combining accent), so
+    # "Sautéed" in two Unicode forms -- or typed "Sauteed" -- never matched (Dec 2026).
+    s = "".join(c for c in unicodedata.normalize("NFKD", s) if not unicodedata.combining(c))
     s = re.sub(r"\[[^\]]*\]|\*[^*]*\*", " ", s.lower()).replace("&", " and ")
     return " ".join(re.findall(r"[a-z0-9]+", s))
 

@@ -69,7 +69,7 @@ intake_checks.py              # Shared intake checks (Review UI + SMS + meal swa
 backfill_chicken_cut.py       # Chicken cut rule for existing recipes: --preview saves verdicts for review, --apply writes exactly those (edits .md in place), --lock TITLE sets cut_locked
 github_sync.py                # Publish recipe/condiment .md to GitHub Pages. request_publish() spools a request (any account, e.g. Keanu as allisonbot); the com.menubuilder.githubsync LaunchAgent (plist in repo root) drains it and pushes as davidallison. Review UI calls publish() directly. No fetch/rebase; failed pushes retry every 10 min
 prep_utils.py                 # Shared prep classification — prompt, classify_prep(), parse_md_instructions(); used by fill_menu_ideas and menu_server
-backfill_prep.py              # Re-runnable backfill of prep_components/prep_notes for recipes never classified; --dry-run --save F, then --from F writes exactly what was previewed
+backfill_prep.py              # Re-runnable backfill of prep_components/prep_notes for recipes never classified (--include-empty also retries empty lists); --dry-run --save F, then --from F writes exactly what was previewed
 backfill_ingredients.py       # Re-runnable: Haiku batch-parses ingredients_raw → structured ingredients array for all active recipes
 suggest_lunch.py              # Scores lunch candidates for the partner — filters lunch_suitable recipes, avoids last 4 weeks
 trigger_lunch_saturday.py     # launchd Saturday 10 AM: sends 3 lunch options to the partner via Keanu

@@ -52,7 +52,7 @@ Recipes:
 {recipes}
 
 Reply format:
-[{{"title": "...", "prep_components": ["...", "..."], "prep_notes": "..."}}, ...]"""
+[{{"id": <the recipe's [number]>, "title": "...", "prep_components": ["...", "..."], "prep_notes": "..."}}, ...]"""
 
 
 # ---------------------------------------------------------------------------
@@ -99,11 +99,13 @@ def classify_prep(recipes: list[dict], client: anthropic.Anthropic | None = None
         client = _make_client()
 
     recipe_lines = []
-    for r in recipes:
-        ingr_preview  = ", ".join(r.get("ingredients", [])[:8])
-        steps_preview = " → ".join(r.get("instructions", [])[:5])
+    for n, r in enumerate(recipes, 1):
+        # Whole recipe: the first 8 ingredients / 5 steps left long recipes with
+        # one-line lists (Paprika Chicken: "season chicken", Dec 2026).
+        ingr_preview  = ", ".join(str(i) for i in r.get("ingredients", []))
+        steps_preview = " → ".join(str(st) for st in r.get("instructions", []))
         recipe_lines.append(
-            f'- {r["title"]}\n'
+            f'- [{n}] {r["title"]}\n'
             f'  Ingredients: {ingr_preview}\n'
             f'  Steps: {steps_preview}'
         )
@@ -113,20 +115,25 @@ def classify_prep(recipes: list[dict], client: anthropic.Anthropic | None = None
     try:
         resp = client.messages.create(
             model="claude-haiku-4-5-20251001",
-            max_tokens=2048,
+            max_tokens=8192,
             messages=[{"role": "user", "content": prompt}],
         )
         text = resp.content[0].text.strip()
         m = re.search(r"\[.*\]", text, re.DOTALL)
         if m:
             from plan_utils import _norm_name
-            # Key by the title we sent: the model echoes it loosely (straight
-            # quotes for curly -- Crispy Chicken Thighs with "Creamy" Jalapeno
-            # Salsa never matched, Dec 2026).
+            # Key by the recipe we sent, by number first: the model echoes titles
+            # loosely -- straight quotes for curly, "Pasta alla zozzona (Carbonara,
+            # ...)" cut to "Pasta alla zozzona" (Dec 2026). Title match is the fallback.
+            by_id = {n: r["title"] for n, r in enumerate(recipes, 1)}
             sent = {_norm_name(r["title"]): r["title"] for r in recipes}
             out = {}
             for item in json.loads(m.group()):
-                title = sent.get(_norm_name(str(item.get("title", ""))))
+                try:
+                    title = by_id.get(int(item.get("id")))
+                except (TypeError, ValueError):
+                    title = None
+                title = title or sent.get(_norm_name(str(item.get("title", ""))))
                 if title:
                     out[title] = {
                         "prep_components": item.get("prep_components", []),
