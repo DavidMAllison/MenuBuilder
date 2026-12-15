@@ -228,8 +228,12 @@
 - Would need: a source (web search, a grocery API, or a small manually-curated reference table similar to `protein_portion_overrides`), and a place to cache looked-up prices so it isn't a live search on every cost computation.
 - Not started — no research done yet on which API/search approach is most reliable or cheap to run at this scale (~680 Spices/Herbs + ~750 Pantry/Asian ingredient line items across the collection).
 
-### Prep Guide Skips Two-Dish Nights
-**Status**: Planned (found Dec 15 2026 while fixing the two-dish shopping list crash, 136e478).
-- `get_prep_guide()` in `mcp/menu_server.py` builds `{day: title}` from the plan JSON. A two-dish night is saved with a combined title ("A + B") plus a `paired_recipes` list, so `_find_recipe_key("A + B")` finds nothing and the night lands in "no prep". Neither recipe's prep shows up. Same for tonight mode.
-- Fix: read each night's `paired_recipes` titles (falling back to `title` for single-dish nights) and run the prep lookup once per recipe.
-- No crash, only missing prep. Add a test in `test_workflow.py` for a two-dish night.
+### Prep Guide Fixes
+**Status**: COMPLETE Dec 15 2026 (27d1b8c, ea088a7).
+- Two-dish nights read `paired_recipes`; both dishes get their prep.
+- Recipes never classified say "No prep list for X yet" + link, not "cook as-is".
+- Same-day / few-hours notes with nothing that keeps ahead go under day-of.
+- `@mcp.tool()` back on `get_prep_guide` (was on `_tomorrow_head_start` since 5aeee72).
+- SMS intake now classifies prep; failed calls leave the keys out so `backfill_prep.py` retries; titles matched loosely.
+- Backfilled 61 recipes that had never been classified.
+- **Open**: 78 recipes are classified with an empty prep list -- spot-check a sample. The prompt only sees the first 5 steps and 8 ingredients, so long recipes get thin lists (Paprika Chicken: one item).
