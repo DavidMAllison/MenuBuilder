@@ -227,3 +227,9 @@
 - Idea: instead of relying on receipts for these, look up typical unit prices (e.g. "$/oz for ground cumin," "$/fl oz for soy sauce") via a web search or grocery pricing API, and use that alongside the recipe's actual called-for quantity (which IS known and reasonably precise for spices — "1 tsp cumin" etc.) to compute a real per-use cost.
 - Would need: a source (web search, a grocery API, or a small manually-curated reference table similar to `protein_portion_overrides`), and a place to cache looked-up prices so it isn't a live search on every cost computation.
 - Not started — no research done yet on which API/search approach is most reliable or cheap to run at this scale (~680 Spices/Herbs + ~750 Pantry/Asian ingredient line items across the collection).
+
+### Prep Guide Skips Two-Dish Nights
+**Status**: Planned (found Dec 15 2026 while fixing the two-dish shopping list crash, 136e478).
+- `get_prep_guide()` in `mcp/menu_server.py` builds `{day: title}` from the plan JSON. A two-dish night is saved with a combined title ("A + B") plus a `paired_recipes` list, so `_find_recipe_key("A + B")` finds nothing and the night lands in "no prep". Neither recipe's prep shows up. Same for tonight mode.
+- Fix: read each night's `paired_recipes` titles (falling back to `title` for single-dish nights) and run the prep lookup once per recipe.
+- No crash, only missing prep. Add a test in `test_workflow.py` for a two-dish night.
