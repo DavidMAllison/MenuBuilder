@@ -5,7 +5,7 @@ A personal meal planning system built around real family constraints — health 
 ## What It Does
 
 - **Weekly meal planning**: Proposes 7 dinners tailored to the week's schedule, health balance, and what's already in the fridge
-- **Recipe candidate scoring**: Filters recipes by recency, health classification, protein variety, cuisine variety, and seasonal cooking method. A recipe swapped out mid-week or logged as not cooked gets a 3-week decline cooldown so it doesn't just resurface the following week. Each day is a weighted random pick across every eligible recipe (`weighted_pick()`; Heart-Healthy ~6x the odds), recency counts at most 8 weeks so untried recipes don't crowd out proven ones, and one slot a week is reserved for an untried recipe
+- **Recipe candidate scoring**: Filters recipes by recency, health classification, protein variety, cuisine variety, and seasonal cooking method. A recipe swapped out mid-week or logged as not cooked gets a 3-week decline cooldown so it doesn't just resurface the following week. Each day is a weighted random pick across every eligible recipe (`weighted_pick()`; Heart-Healthy ~6x the odds), recency counts at most 8 weeks so untried recipes don't crowd out proven ones, one slot a week is reserved for an untried recipe, and one weeknight for a vegetarian dish. Protein groups are read from ingredients (`recipe_protein()`: no meat or fish = Vegetarian; the title can add meat but never make a dish vegetarian), and each repeat of a protein within the week adds a soft +12 score penalty (`REPEAT_PROTEIN_PENALTY`) -- no hard cap
 - **Shopping list generation**: Aggregates ingredients across the week's plan into a structured CSV, synced into iOS Reminders via EventKit
 - **Calendar integration**: Adds dinner events to iCloud Calendar with cook times and recipe links, synced via EventKit
 - **Feedback loop**: Tracks which meals the family liked, surfaces family-favorite signals in future candidate scoring
@@ -20,7 +20,7 @@ A personal meal planning system built around real family constraints — health 
   - **Sites** — Serious Eats (Playwright-based to bypass Cloudflare)
   - **ATK** (`atk_agent.py`) — America's Test Kitchen via saved favorites collections. Playwright for paywall auth, httpx + cookies for fetches. Pulls "Try Out", "Sunday Dinner", "Dinners" collections; falls back to top-rated. Accessible as `sync_atk_recipes` MCP tool or `python3 atk_agent.py`.
 - **Sunday auto-generation**: launchd cron fires at 9 AM every Sunday, kicks off a guided SMS workflow — collects last-week feedback, schedule changes, and cuisine preferences before proposing candidates
-- **Variety enforcement**: `suggest_meals.py` scores candidates with protein variety limits (max 2 chicken/week), cuisine family caps (max 2 per family), and new-recipe pressure (at least 1 recipe not cooked in 6+ weeks)
+- **Variety enforcement**: `suggest_meals.py` scores candidates with a soft repeat-protein penalty (no hard cap), a weekly vegetarian night, cuisine family caps (max 2 per family), and new-recipe pressure (at least 1 recipe not cooked in 6+ weeks)
 - **Agent eval harness**: Three-tier automated evaluation for each agent — source routing check, parse completeness check, and human review template. Prompt suites in `eval/`.
 - **Recipe web hosting**: Recipe collection published to [GitHub Pages](https://davidmallison.github.io/menubuilder-recipes/) as styled HTML — clean mobile URLs, no login required, replaces Dropbox preview links
 

@@ -29,6 +29,10 @@ TIMES_COOKED_PENALTY_CAP = 5  # so a family favorite isn't buried for being cook
 # Score points per e-fold of pick weight in weighted_pick(): Heart-Healthy's
 # 15 points is ~6x the odds, an inventory match (7) ~2.4x
 PICK_TEMPERATURE = 8.0
+# Added to a candidate's score for each night this week that already has its
+# protein. A soft brake, not a cap: 42% of the pool is chicken, so without it
+# a week averaged 4.5 chicken nights (Dec 15 2026 simulation); at 12 it's ~2.4
+REPEAT_PROTEIN_PENALTY = 12
 TRACKED_FRESH_HERBS = ['cilantro', 'mint', 'dill', 'parsley', 'tarragon', 'chives']
 
 # Proteins currently excluded from candidates entirely. Empty for now --
@@ -105,11 +109,72 @@ def parse_minutes(time_str: str) -> int:
 
 
 def protein_label(name: str) -> str:
+    """Title-only guess. Kept for text that has no recipe behind it; anything
+    with a metadata entry should use recipe_protein(), which reads ingredients."""
     lower = name.lower()
     for keyword, label in PROTEIN_KEYWORDS:
         if keyword in lower:
             return label
     return 'Other'
+
+
+# Meat and fish, in priority order: when a recipe has several, the first one
+# listed here wins unless the title names one of the others. Main proteins
+# come before the pork accents (bacon, pancetta...), so chicken thighs with
+# bacon is Chicken while a pasta whose only meat is pancetta is Pork.
+_MAIN_PROTEINS = [
+    ('Salmon', r'\bsalmon'),
+    ('Fish', r'\b(?:tuna|fish|cod|tilapia|halibut|snapper|mahi|sea bass|branzino|trout|swordfish|catfish|haddock|sardine)'),
+    ('Shrimp', r'\b(?:shrimp|prawn|scallop|squid|calamari|clams?\b|mussel|crab|lobster|octopus|seafood)'),
+    ('Beef', r'\b(?:beef|chuck|short ribs?|brisket|sirloin|flank|ribeye|rib-eye|oxtail|veal)|(?<!cauliflower )\bsteaks?\b'),
+    ('Lamb', r'\b(?:lamb|mutton)\b|\bgoat\b(?! cheese)'),
+    ('Turkey', r'\bturkey'),
+    ('Chicken', r'\b(?:chicken|pollo|poulet)'),
+    ('Pork', r'\b(?:pork|baby back|spare ?ribs?|country[- ]style ribs?|sausages?|chorizo|kielbasa)'),
+]
+_ACCENT_PROTEINS = [
+    ('Pork', r'\b(?:bacon|pancetta|guanciale|prosciutto|hams?|salami|lardons?|nduja|speck)\b'),
+]
+# Lines that name an animal but aren't a serving of meat: broth, stock and
+# bouillon (including "chicken or vegetable broth"), plus fish/oyster sauce
+# and anchovy, which season a dish rather than make it a meat night.
+_NOT_MEAT = re.compile(
+    r'\b(?:chicken|beef|pork|turkey|fish|seafood|bone|vegetable|veggie)'
+    r'(?:\s+or\s+\w+)?[- ](?:broth|stock|bouillon|base|demi-glace)'
+    r'|\b(?:fish|oyster) sauce|\bfish[- ]fingers?[- ]sized|\banchov\w*|\bdashi')
+
+
+def _proteins_in(text: str) -> list:
+    """Labels found in text, main proteins first, then accents."""
+    found = [label for label, pat in _MAIN_PROTEINS if re.search(pat, text)]
+    if not found:
+        found = [label for label, pat in _ACCENT_PROTEINS if re.search(pat, text)]
+    return found
+
+
+def recipe_protein(name: str, recipe: dict) -> str:
+    """Protein group for a recipe, decided by its ingredients.
+
+    No meat or fish in the ingredients means Vegetarian -- that's what makes a
+    dal, a bean soup or a meatless pasta count as a vegetarian night. The
+    title can only add meat, never take it away: a title naming beef keeps
+    the recipe Beef even when its ingredient list is missing the beef line
+    (Spicy Beef Bulgogi, Dec 2026). Returns 'Other' only for a recipe with no
+    ingredient data at all and no protein in its title."""
+    lines = [str(x) for x in (recipe.get('ingredients_raw') or [])]
+    lines += [str(i.get('name', '')) for i in (recipe.get('ingredients') or []) if isinstance(i, dict)]
+    title = name.lower()
+    title_found = _proteins_in(_NOT_MEAT.sub(' ', title))
+    if not lines:
+        return title_found[0] if title_found else 'Other'
+    text = _NOT_MEAT.sub(' ', ' | '.join(lines).lower())
+    found = _proteins_in(text)
+    if not found:
+        return title_found[0] if title_found else 'Vegetarian'
+    for label in title_found:
+        if label in found:
+            return label
+    return found[0]
 
 
 def is_hiatus(name: str) -> bool:
@@ -402,7 +467,7 @@ def load_candidates(recipes: dict, *, adult_names: set, garden_herbs: list,
         is_quick = (minutes <= QUICK_THRESHOLD or is_slow) and r.get('weeknight_effort') == 'low'
         is_quick = is_quick and not is_quick_blocked(r)  # e.g. 24h marinade
         is_grill = r.get('cooking_method') == 'grill'
-        protein = protein_label(name)
+        protein = recipe_protein(name, r)
         feedback = r.get('feedback', [])
 
         adult_score = compute_adult_score(feedback, adult_names)

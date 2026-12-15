@@ -87,6 +87,10 @@ def load_candidates(quick_nights=False):
     return candidates, is_grill_season
 
 
+# Every label cs.recipe_protein() can return, in display order
+PROTEIN_GROUPS = ['Salmon', 'Fish', 'Shrimp', 'Chicken', 'Turkey', 'Pork', 'Beef', 'Lamb', 'Vegetarian', 'Other']
+
+
 def print_group(title, items, limit=6):
     if not items:
         return
@@ -199,7 +203,7 @@ def main():
     by_protein = defaultdict(list)
     for c in quick:
         by_protein[c['protein']].append(c)
-    for protein in ['Fish', 'Chicken', 'Pork', 'Beef', 'Lamb', 'Vegetarian', 'Pasta/Veg', 'Other']:
+    for protein in PROTEIN_GROUPS:
         if by_protein[protein]:
             print_group(protein, by_protein[protein])
 
@@ -208,7 +212,7 @@ def main():
     by_protein = defaultdict(list)
     for c in standard:
         by_protein[c['protein']].append(c)
-    for protein in ['Fish', 'Chicken', 'Pork', 'Beef', 'Lamb', 'Vegetarian', 'Pasta/Veg', 'Other']:
+    for protein in PROTEIN_GROUPS:
         if by_protein[protein]:
             print_group(protein, by_protein[protein])
 
@@ -218,7 +222,7 @@ def main():
         by_protein = defaultdict(list)
         for c in grill:
             by_protein[c['protein']].append(c)
-        for protein in ['Fish', 'Chicken', 'Pork', 'Beef', 'Lamb', 'Vegetarian', 'Other']:
+        for protein in PROTEIN_GROUPS:
             if by_protein[protein]:
                 print_group(protein, by_protein[protein])
 
@@ -227,7 +231,7 @@ def main():
     by_protein = defaultdict(list)
     for c in weekend:
         by_protein[c['protein']].append(c)
-    for protein in ['Fish', 'Chicken', 'Pork', 'Beef', 'Lamb', 'Vegetarian', 'Pasta/Veg', 'Other']:
+    for protein in PROTEIN_GROUPS:
         if by_protein[protein]:
             print_group(protein, by_protein[protein], limit=4)
 

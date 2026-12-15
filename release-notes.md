@@ -2,6 +2,15 @@
 
 ## Dec 2026
 
+### Protein balance: ingredient-based labels, repeat-protein penalty, vegetarian night (Dec 15 2026)
+- Protein groups came from the title alone: Dal Tadka, Saag Paneer and the rajmas were "Other", baby back ribs/short ribs/chuck roast/pozole were "Other", Pasta with Sausage Ragu and Amatriciana were "Pasta/Veg". `cs.recipe_protein(name, meta)` now reads `ingredients_raw` + `ingredients`: no meat or fish = Vegetarian; broth/stock/bouillon, fish/oyster sauce and anchovy don't count. Main proteins outrank pork accents (bacon, pancetta...), a protein named in the title wins a tie, and the title can add meat but never make a dish vegetarian (catches truncated ingredient lists). "Pasta/Veg" is gone; "Other" now only means no ingredient data
+- Pool after relabel: 138 chicken, 79 pork, 44 vegetarian, 16 beef, 13 shrimp, 11 lamb, 9 salmon, 4 fish, 3 turkey
+- `_select_meals`: each night already holding a protein adds `cs.REPEAT_PROTEIN_PENALTY` (12) to that protein's candidates. Soft, not a cap (the Jul 2026 no-cap rule stands). Plus one reserved weeknight for a Vegetarian dish when the week has none (standing family rule)
+- 400-week simulation: chicken 4.5 -> 2.4 nights/week, weeks with 3+ chicken 96% -> 38%, vegetarian 0.8 -> 1.4 with zero weeks missing one; pork 0.5 -> 1.2, beef 0.0 -> 0.6, seafood 0.3 -> 1.2
+- Swap filters use the new labels (candidate `protein` field), so "something vegetarian" / "not chicken again" match the corrected groups. `suggest_meals.py` lists every group (Salmon, Shrimp and Turkey were never printed)
+- Spicy Beef Bulgogi and Chicken Fricassee set `needs_review`: their ingredient lists are missing the meat line (shopping lists were wrong too)
+- Tests: `check_protein_labels()`, `check_protein_balance()` (150 seeded real-data weeks)
+
 ### Pre-push planner check on real data (Dec 14 2026)
 - `check_planner_real_data()` in `test_workflow.py`: 60 seeded weeks per direction ("", "don't care", "something new", a named dish + "random variety") on the real collection. Fails on any pick on cooldown / cooked within 3 weeks, any week over 2 per cuisine family, any recipe in over a third of weeks, or a direction with under 75% of the no-direction variety
 - Verified against the Dec 13 code + data: fails naming Quick Green Chicken Chili, Shrimp Piccata (60/60 weeks) and Kare Raisu; the no-direction run passes there too, which is why the Nov fix looked fine

@@ -197,6 +197,57 @@ def check_planner_real_data(weeks=60):
               len(counts) >= 0.75 * base, f"{len(counts)} distinct vs {base} with no direction")
 
 
+def check_protein_labels():
+    """Protein groups come from ingredients, not titles (Dec 15 2026): titles
+    called Dal Tadka "Other" and Pasta with Sausage Ragu "Pasta/Veg"."""
+    rp = srv.cs.recipe_protein
+    cases = [
+        ("Dal Tadka", {"ingredients_raw": ["1 cup toor dal", "2 cups chicken or vegetable broth",
+                                           "1 tsp fish sauce"]}, "Vegetarian"),
+        ("Pasta with Sausage Ragu", {"ingredients_raw": ["1 lb rigatoni", "1 lb Italian sausage"]}, "Pork"),
+        ("Linguine with Pancetta", {"ingredients_raw": ["1 lb linguine", "4 oz pancetta"]}, "Pork"),
+        ("Braised Chicken Thighs with Bacon", {"ingredients_raw": ["4 bacon slices", "8 chicken thighs"]},
+         "Chicken"),
+        ("Spicy Beef Bulgogi", {"ingredients_raw": ["2 tbsp soy sauce", "1/4 cup gochugaru"]}, "Beef"),
+        ("Palak Paneer Wraps", {"ingredients_raw": ["1 lb paneer, cut into fish finger-sized pieces"]},
+         "Vegetarian"),
+        ("Tan Tan Ramen", {"ingredients_raw": ["8 oz ground pork (or any other ground meat)"]}, "Pork"),
+        ("Goat Cheese Tart", {"ingredients_raw": ["4 oz goat cheese", "1 sheet puff pastry"]}, "Vegetarian"),
+        ("Celery Soup", {"ingredients_raw": ["4 celery ribs", "1 onion"]}, "Vegetarian"),
+        ("Mystery Dish", {}, "Other"),
+    ]
+    for name, meta, want in cases:
+        got = rp(name, meta)
+        check(f"protein label: {name} -> {want}", got == want, f"got {got}")
+
+
+def check_protein_balance(weeks=150):
+    """On the real collection, chicken no longer fills most of the week and
+    every week has a vegetarian night. Before Dec 15 2026: 4.5 chicken a week,
+    3+ chicken in 96% of weeks, and nothing guaranteed a vegetarian dinner."""
+    import collections
+    import random as _random
+    from unittest import mock
+    recipes = srv._load_metadata()
+    state = _random.getstate()
+    _random.seed(20261215)
+    chicken, heavy, no_veg = 0, 0, 0
+    try:
+        with mock.patch.object(srv, "_load_menu_queue", return_value=[]):
+            for _ in range(weeks):
+                sel, _q = srv._select_meals(srv._load_candidates(), [], None)
+                p = collections.Counter(srv._get_protein(n, recipes) for n in srv._planned(sel))
+                chicken += p["Chicken"]
+                heavy += p["Chicken"] >= 4
+                no_veg += p["Vegetarian"] == 0
+    finally:
+        _random.setstate(state)
+    check("protein balance: chicken averages 3 or fewer nights", chicken / weeks <= 3.0,
+          f"{chicken / weeks:.2f}/week")
+    check("protein balance: 4+ chicken nights is rare", heavy <= weeks // 10, f"{heavy}/{weeks} weeks")
+    check("protein balance: every week has a vegetarian night", no_veg == 0, f"{no_veg}/{weeks} weeks without")
+
+
 def check_cuisine_name_joined():
     """ATK sends one joined string ("Chinese, Asia"); intake keeps one known cuisine."""
     from plan_utils import cuisine_name
@@ -1303,6 +1354,8 @@ def run(week_start_str: str, keep: bool) -> int:
     check_dish_gate()
     check_named_dish_placement()
     check_selection_variety()
+    check_protein_labels()
+    check_protein_balance()
     check_current_plan_file()
     check_needs_review_excluded()
     check_eating_out_reconcile()

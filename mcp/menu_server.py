@@ -49,7 +49,6 @@ import candidate_scoring as cs
 from candidate_scoring import (
     HIATUS_PROTEINS, QUICK_THRESHOLD, INVENTORY_STOPWORDS,
     resolve_cuisine, resolve_health, parse_minutes as _parse_minutes,
-    protein_label as _get_protein,
 )
 from github_sync import request_publish
 from gui_launch import request_gui_launch
@@ -282,6 +281,12 @@ def _chmod_shared(path) -> None:
 
 
 _day_meals = day_meals
+
+
+def _get_protein(name: str, recipes: dict) -> str:
+    """Protein group of a recipe by name, read from its ingredients
+    (cs.recipe_protein). Pass the metadata you already loaded."""
+    return cs.recipe_protein(name, recipes.get(name, {}))
 
 
 def _planned(selected: dict) -> list:
@@ -1390,7 +1395,8 @@ def _select_meals(
         # Same precedence the pool sort encodes: cuisine match > rest
         return 0 if direction_lower and _direction_matches_cuisine(c.get("cuisine", ""), direction_lower) else 1
 
-    def _pick(days_subset, require_quick=False, require_weekend=False, require_new=False):
+    def _pick(days_subset, require_quick=False, require_weekend=False, require_new=False,
+              require_veg=False):
         nonlocal indulgent_count
         for day in days_subset:
             if day in selected:
@@ -1405,6 +1411,8 @@ def _select_meals(
                 if require_quick and not c["is_quick"]:
                     continue
                 if require_new and c.get("times_cooked", 0) != 0:
+                    continue
+                if require_veg and c.get("protein") != "Vegetarian":
                     continue
                 meal_type_norm = str(c.get("meal_type", "")).strip().lower()
                 if require_weekend and meal_type_norm != "weekend":
@@ -1425,7 +1433,16 @@ def _select_meals(
             if not eligible:
                 continue
             best_tier = min(_tier(c) for c in eligible)
-            c = cs.weighted_pick([c for c in eligible if _tier(c) == best_tier])
+            # Each night already holding a protein makes that protein less
+            # likely again -- a soft brake on chicken, not a cap (no protein
+            # cap by design, Jul 2026). Scored on copies; c is the original.
+            week_proteins = [_get_protein(n, recipes) for n in _planned(selected)]
+            tier = [c for c in eligible if _tier(c) == best_tier]
+            adjusted = [
+                dict(c, score=c["score"] + cs.REPEAT_PROTEIN_PENALTY * week_proteins.count(c.get("protein")))
+                for c in tier
+            ]
+            c = tier[adjusted.index(cs.weighted_pick(adjusted))]
             fam = _CUISINE_FAMILY_MAP.get(c.get("cuisine", ""), c.get("cuisine", ""))
             selected[day] = c["name"]
             cuisine_family_counts[fam] = cuisine_family_counts.get(fam, 0) + 1
@@ -1435,6 +1452,18 @@ def _select_meals(
     _pick(["Sat", "Sun"], require_weekend=True)
     quick_abbrevs = [a for a in DAYS_ORDER if a.lower() in quick_set or a[:3].lower() in quick_set]
     _pick(quick_abbrevs, require_quick=True)
+
+    # One vegetarian night a week (standing family rule, Apr 2026), on a
+    # weeknight when one is open. "Vegetarian" is read from ingredients, so a
+    # dal, bean soup or meatless pasta all count.
+    if not any(_get_protein(n, recipes) == "Vegetarian" for n in _planned(selected)):
+        open_days = [d for d in DAYS_ORDER if d not in selected]
+        random.shuffle(open_days)
+        open_days.sort(key=lambda d: d in ("Sat", "Sun"))
+        for day in open_days:
+            _pick([day], require_veg=True, require_quick=day in quick_abbrevs)
+            if day in selected:
+                break
 
     # New-recipe pressure (CLAUDE.md: at least 1 untried meal a week) is its
     # own slot now, not a score bonus -- the old 52-week age bonus did this by
@@ -1574,7 +1603,7 @@ def _claude_swap(text: str, selected: dict, cuisine_direction: Optional[str]) ->
 
     protein_counts: dict = {}
     for m in _planned(selected):
-        p = _get_protein(m)
+        p = _get_protein(m, recipes)
         protein_counts[p] = protein_counts.get(p, 0) + 1
     protein_summary = ", ".join(f"{p}: {n}" for p, n in sorted(protein_counts.items()))
 
@@ -3038,7 +3067,7 @@ def swap_meal(day: str, reason: str, replacement: str = "", cuisine_direction: s
             {"name": name,
              "cuisine": resolve_cuisine(r),
              "health": resolve_health(r),
-             "protein": _get_protein(name),
+             "protein": cs.recipe_protein(name, r),
              "minutes": _parse_minutes(r.get("time", "")),
              "time_str": r.get("time", ""),
              "meal_type": r.get("meal_type", "Weeknight"),
@@ -3089,11 +3118,11 @@ def swap_meal(day: str, reason: str, replacement: str = "", cuisine_direction: s
         reason_protein = reason_match[1] if reason_match else None
         is_negated = _reason_negates_protein(reason_lower, reason_match[0]) if reason_match else False
         if reason_protein and is_negated:
-            protein_filtered = [c for c in eligible if _get_protein(c["name"]) != reason_protein]
+            protein_filtered = [c for c in eligible if c["protein"] != reason_protein]
             if protein_filtered:
                 eligible = protein_filtered
         elif reason_protein:
-            protein_filtered = [c for c in eligible if _get_protein(c["name"]) == reason_protein]
+            protein_filtered = [c for c in eligible if c["protein"] == reason_protein]
             if protein_filtered:
                 eligible = protein_filtered
             else:
@@ -3129,11 +3158,12 @@ def swap_meal(day: str, reason: str, replacement: str = "", cuisine_direction: s
         # named dish (step 1b above) always overrides this.
         if not reason_protein and not dish_matched:
             other_proteins = [
-                _get_protein(name) for d, name in selected.items() if d != day
+                _get_protein(name, all_recipes) for d, v in selected.items() if d != day
+                for name in _day_meals(v)
             ]
             overused = {p for p in other_proteins if other_proteins.count(p) >= 2 and p != "Other"}
             if overused:
-                diverse = [c for c in eligible if _get_protein(c["name"]) not in overused]
+                diverse = [c for c in eligible if c["protein"] not in overused]
                 if diverse:
                     eligible = diverse
 
