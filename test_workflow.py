@@ -838,6 +838,15 @@ def check_prep_guide():
         srv._classify_and_write("Zzz Prep Fail", {**data, "title": "Zzz Prep Fail"}, "", "")
     e = srv._load_metadata().get("Zzz Prep Fail", {})
     check("prep: failed prep call leaves keys out (retryable)", e and "prep_components" not in e, str(e))
+    # The model echoes titles loosely: straight quotes for curly ones.
+    import types
+
+    import prep_utils
+    reply = json.dumps([{"title": 'Zzz "Creamy" Thighs', "prep_components": ["Make salsa"], "prep_notes": ""}])
+    fake = types.SimpleNamespace(messages=types.SimpleNamespace(create=lambda **kw: types.SimpleNamespace(
+        content=[types.SimpleNamespace(text=reply)])))
+    got = prep_utils.classify_prep_single("Zzz \u201cCreamy\u201d Thighs", ["x"], ["y"], client=fake)
+    check("prep: answer matched back to a curly-quoted title", got.get("prep_components") == ["Make salsa"], got)
     for f in ("Zzz_Prep_Chicken.md", "Zzz_Prep_Fail.md"):
         (srv._TEST_DIR / f).unlink(missing_ok=True)
 

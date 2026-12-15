@@ -119,14 +119,20 @@ def classify_prep(recipes: list[dict], client: anthropic.Anthropic | None = None
         text = resp.content[0].text.strip()
         m = re.search(r"\[.*\]", text, re.DOTALL)
         if m:
-            classified = json.loads(m.group())
-            return {
-                item["title"]: {
-                    "prep_components": item.get("prep_components", []),
-                    "prep_notes":      item.get("prep_notes", ""),
-                }
-                for item in classified
-            }
+            from plan_utils import _norm_name
+            # Key by the title we sent: the model echoes it loosely (straight
+            # quotes for curly -- Crispy Chicken Thighs with "Creamy" Jalapeno
+            # Salsa never matched, Dec 2026).
+            sent = {_norm_name(r["title"]): r["title"] for r in recipes}
+            out = {}
+            for item in json.loads(m.group()):
+                title = sent.get(_norm_name(str(item.get("title", ""))))
+                if title:
+                    out[title] = {
+                        "prep_components": item.get("prep_components", []),
+                        "prep_notes":      item.get("prep_notes", ""),
+                    }
+            return out
     except Exception as e:
         # stderr: stdout is the MCP stream / Keanu bridge JSON
         print(f"  [!] Prep classification error: {e}", file=sys.stderr)
@@ -149,4 +155,4 @@ def classify_prep_single(title: str, ingredients: list[str], instructions: list[
         [{"title": title, "ingredients": ingredients, "instructions": instructions}],
         client=client,
     )
-    return result.get(title) or (next(iter(result.values())) if len(result) == 1 else {})
+    return result.get(title, {})
