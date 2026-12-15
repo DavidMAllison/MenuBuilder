@@ -471,6 +471,20 @@ def check_intake_checks():
     check("shopping: sub-recipe ingredients expanded", "red miso" in csv and "mirin" in csv, csv)
     check("shopping: 24h marinade dated the day before", "2026-10-26" in csv and "2026-10-27" not in csv, csv)
 
+    # A night with two dishes (set_night add) is a list -- generate_shopping_list
+    # crashed on it (Dec 15 2026, found by Keanu's contract test).
+    two = {"Bulgogi": {"ingredients": [{"name": "flank steak", "quantity": "1", "unit": "lb", "category": "Proteins"}]},
+           "Kimchi Rice": {"ingredients": [{"name": "kimchi", "quantity": "1", "unit": "cup", "category": "Produce"}]}}
+    with mock.patch.object(srv, "_load_metadata", return_value=two), \
+         mock.patch.object(srv, "LUNCH_STATE_FILE", Path("/nonexistent")):
+        res = srv.generate_shopping_list({"Mon": ["Bulgogi", "Kimchi Rice", "Not A Recipe"]}, "2030-01-07")
+    out = Path(res.get("shopping_path", "/nonexistent"))
+    body = out.read_text() if out.exists() else ""
+    check("shopping: two-dish night lists both recipes",
+          "flank steak" in body and "kimchi" in body and res.get("skipped_recipes") == ["Not A Recipe"], f"{res} {body}")
+    check("shopping: test-mode CSV stays in the sandbox", srv._TEST_DIR is not None and srv._TEST_DIR in out.parents, str(out))
+    out.unlink(missing_ok=True)
+
     long_wait = {"time": "25 minutes plus 24 hours marinating", "advance_prep_hours": 24.0,
                  "prep_components": ["Marinate chicken 24 hours"]}
     recipes = {"Miso Chicken": long_wait, "Lemon Chicken": {"time": "30 minutes"},

@@ -4115,8 +4115,9 @@ def generate_shopping_list(meals: dict, week_start: str) -> dict:
     sms-assistant should call this instead of generating its own CSV.
 
     Args:
-        meals:      Dict mapping day abbreviations to recipe names,
-                    e.g. {"Sun": "Roast Chicken", "Mon": "Bulgogi", ...}
+        meals:      Dict mapping day abbreviations to a recipe name, or a list
+                    of names for a night with two dishes,
+                    e.g. {"Sun": "Roast Chicken", "Mon": ["Bulgogi", "Kimchi Rice"]}
         week_start: ISO date string for the Monday of the plan week ("YYYY-MM-DD").
                     Used to derive per-day cook dates and the output filename.
 
@@ -4138,7 +4139,8 @@ def generate_shopping_list(meals: dict, week_start: str) -> dict:
         return {"error": f"Invalid week_start date: {week_start!r}"}
 
     recipes = _load_metadata()
-    skipped = [name for name in meals.values() if not _find_recipe_key(name, recipes)]
+    # A night can hold a list (set_night add / multi-recipe day) -- check every name.
+    skipped = [name for name in _planned(meals) if not _find_recipe_key(name, recipes)]
 
     csv_content = _build_shopping_csv(meals, ws)
 

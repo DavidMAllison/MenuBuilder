@@ -133,7 +133,7 @@ not every tool is listed.
 | `get_prep_guide` | On-demand prep guide — `mode=weekly` (remaining meals this week) or `mode=tonight` (tonight's dinner); applies food-safety classification automatically |
 | `get_recipe_notes` | Looks up standing family notes/feedback for a recipe by name (fuzzy match); read side of the `notes` field for any consumer, e.g. Keanu via SMS |
 | `add_to_menu_queue` | Adds a recipe to `menu_queue.json` (next week's priority list, same entry as the Review UI); exact title match, miss returns `candidates`; optional `day` Sun–Sat |
-| `generate_shopping_list` | Writes shopping CSV from a finalized meal dict (authoritative — sms-assistant calls this) |
+| `generate_shopping_list` | Writes shopping CSV from a finalized meal dict; a night may be a list of recipes (authoritative — sms-assistant calls this) |
 | `get_lunch_suggestions` | Returns 3 scored lunch candidates for the partner based on recency + variety |
 | `set_lunch_pick` | Saves the partner's lunch pick, adds ingredients to the week's shopping CSV |
 | `log_lunch_feedback` | Records post-week lunch feedback (liked/disliked/not_made) |
