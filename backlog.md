@@ -238,4 +238,4 @@
 - Backfilled 61 recipes that had never been classified.
 - The 78 "empty" lists were old failed calls saved as empty; reclassified Dec 15 2026 with the whole recipe in the prompt. 350/353 active recipes have prep; the 3 empty ones are simple salads/sautes.
 - Classifier answers now matched by recipe number (the model shortens and re-quotes titles); `_norm_name` folds accents (a decomposed "Sautéed" key never matched).
-- **Open**: lists from before the whole-recipe prompt can be thin (Paprika Chicken: one item). Rerun with full context if they come up short.
+- 48 one-item lists rewritten Dec 15 2026 by reading each full recipe in a Claude Code session (no API), written with `backfill_prep.py --from`. Three single-item lists are correct as-is (chuck roast, king salmon, Alfredo).
