@@ -519,8 +519,10 @@ def _classify_and_add_recipe(recipe: dict) -> tuple[dict | None, tuple | None]:
         "ingredients_raw": ingredients_clean,
         "instructions":    instructions_clean,
         "ingredients":     ing_map.get(title, []),
-        "prep_components": prep_data.get("prep_components", []),
-        "prep_notes":      prep_data.get("prep_notes", ""),
+        # A failed prep call leaves both keys out -- an empty list would read as
+        # "nothing to prep" and backfill_prep.py would never retry it.
+        **({"prep_components": prep_data.get("prep_components", []),
+            "prep_notes":      prep_data.get("prep_notes", "")} if prep_data else {}),
         "weeknight_effort": effort_map.get(title, ""),
         "needs_review":    _quality_check(ingredients_clean, instructions_clean),
         "image":           recipe.get("image", ""),

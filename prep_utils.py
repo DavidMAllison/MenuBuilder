@@ -10,6 +10,7 @@ from __future__ import annotations
 import json
 import os
 import re
+import sys
 from pathlib import Path
 
 import anthropic
@@ -127,7 +128,8 @@ def classify_prep(recipes: list[dict], client: anthropic.Anthropic | None = None
                 for item in classified
             }
     except Exception as e:
-        print(f"  [!] Prep classification error: {e}")
+        # stderr: stdout is the MCP stream / Keanu bridge JSON
+        print(f"  [!] Prep classification error: {e}", file=sys.stderr)
 
     return {}
 
@@ -140,10 +142,11 @@ def classify_prep_single(title: str, ingredients: list[str], instructions: list[
                          client: anthropic.Anthropic | None = None) -> dict:
     """
     Classify prep for one recipe. Returns {"prep_components": [...], "prep_notes": "..."}.
-    Returns empty dict on failure.
+    Returns {} on failure -- callers must not save that as "nothing to prep"
+    (an empty prep_components means the classifier found nothing to do ahead).
     """
     result = classify_prep(
         [{"title": title, "ingredients": ingredients, "instructions": instructions}],
         client=client,
     )
-    return result.get(title, {"prep_components": [], "prep_notes": ""})
+    return result.get(title) or (next(iter(result.values())) if len(result) == 1 else {})

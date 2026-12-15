@@ -69,7 +69,7 @@ intake_checks.py              # Shared intake checks (Review UI + SMS + meal swa
 backfill_chicken_cut.py       # Chicken cut rule for existing recipes: --preview saves verdicts for review, --apply writes exactly those (edits .md in place), --lock TITLE sets cut_locked
 github_sync.py                # Publish recipe/condiment .md to GitHub Pages. request_publish() spools a request (any account, e.g. Keanu as allisonbot); the com.menubuilder.githubsync LaunchAgent (plist in repo root) drains it and pushes as davidallison. Review UI calls publish() directly. No fetch/rebase; failed pushes retry every 10 min
 prep_utils.py                 # Shared prep classification — prompt, classify_prep(), parse_md_instructions(); used by fill_menu_ideas and menu_server
-backfill_prep.py              # One-time (re-runnable) backfill of prep_components/prep_notes for all active recipes
+backfill_prep.py              # Re-runnable backfill of prep_components/prep_notes for recipes never classified; --dry-run --save F, then --from F writes exactly what was previewed
 backfill_ingredients.py       # Re-runnable: Haiku batch-parses ingredients_raw → structured ingredients array for all active recipes
 suggest_lunch.py              # Scores lunch candidates for the partner — filters lunch_suitable recipes, avoids last 4 weeks
 trigger_lunch_saturday.py     # launchd Saturday 10 AM: sends 3 lunch options to the partner via Keanu
@@ -130,7 +130,7 @@ not every tool is listed.
 | `classify_partner_reply` | Side-effect-free intent label for a partner reply (approve / swap_request / eating_out / swap_plus_approve / unclear) — Keanu gates menu-reply capture on it so an unrelated text doesn't consume the pending approval. URL with no day → unclear |
 | `activate_idea_recipe` | Activates a pending idea from pasted markdown content or URL auto-fetch; `content` is optional — if empty and `source_url` given, fetch is attempted first; returns `needs_content: True` if fetch fails |
 | `finalize_plan` | Generates plan + shopping CSV, launches apps, texts David and the partner `Plan ready! <review_ui_base_url>` (site link only — the site lists the plan). First forces "Going Out to Eat" on any day the schedule notes mark as out (unless a later `swap_meal` gave that day a real recipe) |
-| `get_prep_guide` | On-demand prep guide — `mode=weekly` (remaining meals this week) or `mode=tonight` (tonight's dinner); applies food-safety classification automatically |
+| `get_prep_guide` | On-demand prep guide — `mode=weekly` (remaining meals this week) or `mode=tonight` (tonight's dinner, every dish on a two-dish night); applies food-safety classification automatically; recipes with no prep data say "no prep list yet" with a link, never "cook as-is" |
 | `get_recipe_notes` | Looks up standing family notes/feedback for a recipe by name (fuzzy match); read side of the `notes` field for any consumer, e.g. Keanu via SMS |
 | `add_to_menu_queue` | Adds a recipe to `menu_queue.json` (next week's priority list, same entry as the Review UI); exact title match, miss returns `candidates`; optional `day` Sun–Sat |
 | `generate_shopping_list` | Writes shopping CSV from a finalized meal dict; a night may be a list of recipes (authoritative — sms-assistant calls this) |

@@ -138,6 +138,8 @@ _DAYOF_NOTE_PATTERNS = [
     r"within\s+[1-4]\s+hours?",
     r"no\s+more\s+than\s+[1-4]\s+h",
 ]
+_SAME_DAY_NOTE   = r"same[\s-]day|(?:no more than|within) (?:a few|[1-4]|[1-4]\s*-\s*[1-4]) hours?"
+_MAKE_AHEAD_NOTE = r"\bkeeps?\b|\bahead\b|up to \d+\s*(?:-\s*\d+\s*)?(?:days?|hours?)|\d+\s*(?:-\s*\d+\s*)?days?\b"
 _CITRUS_TERMS    = ["lime", "lemon juice", "lemon zest", "orange juice"]
 _MARINATE_KW     = ["marinate", "marinade", "toss in"]
 _DAYOF_COMP_KW   = ["batter", "dredge", "bread the", "coat in", "guacamole", "avocado"]
@@ -154,6 +156,12 @@ def _recipe_is_dayof(prep_components: list, prep_notes: str, recipe_data: dict) 
     """
     notes_lower = prep_notes.lower()
     if any(re.search(p, notes_lower) for p in _DAYOF_NOTE_PATTERNS):
+        return True
+    # "Prepared shrimp should be cooked the same day" (Shrimp Piccata showed under
+    # prep-now, Dec 2026). Only when nothing in the note keeps ahead -- "glaze
+    # keeps 3 days; cook the pork same day" still has real make-ahead prep.
+    if (re.search(_SAME_DAY_NOTE, notes_lower)
+            and not re.search(_MAKE_AHEAD_NOTE, notes_lower)):
         return True
 
     has_citrus = any(
@@ -484,6 +492,17 @@ def _classify_and_write(
         for k in ("advance_prep_hours", "condiment_deps", "needs_review", "intake_warnings"):
             if checks.get(k):
                 entry[k] = checks[k]
+        # Prep list for get_prep_guide. SMS intake skipped this until Dec 15 2026,
+        # so those recipes read "no prep" in the guide. A failed call leaves the
+        # keys out -- backfill_prep.py retries recipes without them.
+        try:
+            from prep_utils import classify_prep_single
+            prep = classify_prep_single(title, ings_raw, fetched_data.get("instructions", []))
+            if prep:
+                entry["prep_components"] = prep.get("prep_components", [])
+                entry["prep_notes"] = prep.get("prep_notes", "")
+        except Exception as e:
+            print(f"prep classification failed for {title}: {e}", file=sys.stderr)
         recipes[title] = entry
         _save_metadata(recipes)
 
@@ -4029,8 +4048,9 @@ def activate_idea_recipe(name: str, content: str = "", source_url: str = "") -> 
                          else recipes[key].get("ingredients_raw", []))
             instructions = parse_md_instructions(content)
             prep = classify_prep_single(key, ingr_list, instructions)
-            recipes[key]["prep_components"] = prep.get("prep_components", [])
-            recipes[key]["prep_notes"]      = prep.get("prep_notes", "")
+            if prep:  # {} = the call failed; leave the keys out so backfill_prep.py retries
+                recipes[key]["prep_components"] = prep.get("prep_components", [])
+                recipes[key]["prep_notes"]      = prep.get("prep_notes", "")
         except Exception as _e:
             pass  # prep classification is best-effort; don't block activation
 
@@ -4376,7 +4396,6 @@ def get_recipe_notes(name: str) -> dict:
     }
 
 
-@mcp.tool()
 def _tomorrow_head_start(selected: dict, today_abbrev: str, recipes: dict) -> list:
     """Lines for tomorrow's meal if it has to be started tonight (24h marinade)."""
     idx = DAYS_ORDER.index(today_abbrev)
@@ -4392,6 +4411,132 @@ def _tomorrow_head_start(selected: dict, today_abbrev: str, recipes: dict) -> li
     return out
 
 
+def _plan_day_names(plan_data: dict) -> dict:
+    """{day: [recipe titles]} from a saved plan. A two-dish night is saved with a
+    combined "A + B" title that matches no recipe; its paired_recipes list holds
+    the real titles (Dec 15 2026: the prep guide dropped those nights)."""
+    out = {}
+    for m in plan_data.get("meals", []):
+        paired = [p["title"] for p in (m.get("paired_recipes") or []) if p.get("title")]
+        names = paired or ([m["title"]] if m.get("title") else [])
+        if m.get("day") and names:
+            out[m["day"]] = names
+    return out
+
+
+def _prep_status(name: str, recipes: dict) -> tuple:
+    """(status, key) for one dish on the plan:
+    "placeholder" -- eating out / leftovers, nothing to prep
+    "missing"     -- not in the collection, or never run through the prep
+                     classifier; say so rather than claim there's no prep
+    "none"        -- classified, nothing can be done ahead
+    "prep"        -- has prep_components"""
+    if any(kw in name.lower() for kw in _SKIP_FEEDBACK_KEYWORDS):
+        return "placeholder", None
+    key = _find_recipe_key(name, recipes)
+    if not key or "prep_components" not in recipes[key]:
+        return "missing", key
+    return ("prep" if recipes[key]["prep_components"] else "none"), key
+
+
+def _missing_prep_line(name: str, recipes: dict) -> str:
+    url = _url_for_name(name, recipes)
+    return f"No prep list for {name} yet" + (f" -- check the recipe: {url}" if url else ".")
+
+
+def _build_prep_guide(plan_data: dict, today: date, recipes: dict, mode: str) -> dict:
+    """The guide for a loaded plan as of `today` -- get_prep_guide finds the plan."""
+    today_abbrev = _WD_TO_ABBREV[today.weekday()]  # "Sun", "Mon", …
+    today_dow    = _ABBREV_TO_DOW[today_abbrev]    # Sun=0 … Sat=6
+    if mode == "auto":
+        mode = "weekly" if today_abbrev == "Sun" else "tonight"
+    selected = _plan_day_names(plan_data)
+    if not selected:
+        return {"error": "Could not parse meals from plan.", "prep_guide": "", "mode": mode}
+
+    with_prep, without_prep, missing = [], [], []
+
+    # ── Tonight mode ──────────────────────────────────────────────────────────
+    if mode == "tonight":
+        # Tomorrow's 24h marinade has to start tonight, whatever tonight's dinner is.
+        head_start = _tomorrow_head_start(selected, today_abbrev, recipes)
+        tonight = selected.get(today_abbrev, [])
+        blocks = []
+        for name in tonight:
+            status, key = _prep_status(name, recipes)
+            if status == "placeholder":
+                blocks.append(f"Nothing to prep tonight -- {name}.")
+            elif status == "missing":
+                missing.append(name)
+                blocks.append(_missing_prep_line(name, recipes))
+            elif status == "none":
+                without_prep.append(name)
+                blocks.append(f"No advance prep needed for {name} — cook as-is.")
+            else:
+                with_prep.append(name)
+                lines = [f"Prep for tonight — {name}:"] + [f"- {p}" for p in recipes[key]["prep_components"]]
+                if recipes[key].get("prep_notes"):
+                    lines.append(f"Note: {recipes[key]['prep_notes']}")
+                blocks.append("\n".join(lines))
+        if not blocks:
+            blocks.append(f"No meal in the plan for today ({today_abbrev}).")
+        guide = "\n\n".join(blocks) + ("\n" + "\n".join(head_start) if head_start else "")
+        return {
+            "prep_guide": guide,
+            "mode": "tonight",
+            "meal": " + ".join(tonight),
+            "recipes_with_prep": with_prep,
+            "recipes_without_prep": without_prep,
+            "recipes_missing_prep": missing,
+        }
+
+    # ── Weekly mode ───────────────────────────────────────────────────────────
+    # Only meals from today onward (past days are already cooked).
+    prep_now, prep_dayof = [], []
+    for day in DAYS_ORDER:
+        days_until = _ABBREV_TO_DOW[day] - today_dow
+        if day not in selected or days_until < 0:
+            continue
+        for name in selected[day]:
+            status, key = _prep_status(name, recipes)
+            if status == "missing":
+                missing.append(name)
+            elif status == "none":
+                without_prep.append(name)
+            if status != "prep":
+                continue
+            prep, notes = recipes[key]["prep_components"], recipes[key].get("prep_notes", "")
+            entry = {"meal": name, "day": day, "prep": prep, "notes": notes}
+            if day_before_note(name, recipes[key]) and days_until >= 1:
+                entry["day"] = f"{day} — start {DAYS_ORDER[DAYS_ORDER.index(day) - 1]}"
+            (prep_dayof if _recipe_is_dayof(prep, notes, recipes[key]) else prep_now).append(entry)
+
+    header = "Sunday prep:" if today_abbrev == "Sun" else "What you can prep now:"
+    sections: list[str] = []
+    for title, entries in ((header, prep_now), ("\nDay-of only (timing-sensitive):", prep_dayof)):
+        if not entries:
+            continue
+        sections.append(title)
+        for e in entries:
+            sections.append(f"\n{e['meal']} ({e['day']}):")
+            sections += [f"  - {p}" for p in e["prep"]]
+            if e["notes"]:
+                sections.append(f"  Note: {e['notes']}")
+    if missing:
+        sections.append("\nNo prep list yet (check the recipe):")
+        sections += [f"  - {n}" + (f" {u}" if (u := _url_for_name(n, recipes)) else "") for n in missing]
+
+    return {
+        "prep_guide":           "\n".join(sections).lstrip("\n") if sections
+                                else "No advance prep needed for the remaining meals this week.",
+        "mode":                 "weekly",
+        "recipes_with_prep":    [e["meal"] for e in prep_now + prep_dayof],
+        "recipes_without_prep": without_prep,
+        "recipes_missing_prep": missing,
+    }
+
+
+@mcp.tool()
 def get_prep_guide(mode: str = "auto") -> dict:
     """
     On-demand prep guide for the current week's meal plan.
@@ -4400,15 +4545,19 @@ def get_prep_guide(mode: str = "auto") -> dict:
       "auto"    — Sunday → "weekly"; any other day → "tonight"
       "weekly"  — what can be prepped right now for all remaining meals this week,
                   split into safe-to-prep-now vs. day-of-only (timing-sensitive)
-      "tonight" — prep tasks for tonight's dinner only
+      "tonight" — prep tasks for tonight's dinner only (every dish on a two-dish
+                  night), plus tomorrow's long marinade if it must start tonight
 
     Food-safety classification (applied automatically):
-    - day-of only if prep_notes says "day-of only" / "max X hours" / "don't marinate
-      more than X hours" (X ≤ 4)
+    - day-of only if prep_notes sets a short limit ("day-of only", "max X hours",
+      X ≤ 4), or a same-day / few-hours limit with nothing that keeps ahead
     - day-of only if recipe has citrus (lime/lemon) in ingredients AND a marination step
       (acid breaks down proteins if left too long)
     - day-of only if a prep component involves batter, dredge, or avocado/guacamole
     - everything else: safe to prep ahead
+
+    A recipe never run through the prep classifier is listed as "no prep list
+    yet" with its link -- never as "no prep needed".
 
     Works at any time without an active workflow. Reflects the actual current plan
     including any mid-week swaps.
@@ -4419,25 +4568,18 @@ def get_prep_guide(mode: str = "auto") -> dict:
           "week_start":           str,   # "YYYY-MM-DD"
           "mode":                 str,   # resolved mode ("weekly" | "tonight")
           "recipes_with_prep":    list,  # names with prep_components
-          "recipes_without_prep": list,  # names without prep_components
+          "recipes_without_prep": list,  # classified: nothing to prep ahead
+          "recipes_missing_prep": list,  # no prep data yet
         }
     """
     today = date.today()
-    today_abbrev = _WD_TO_ABBREV[today.weekday()]  # "Sun", "Mon", …
-    today_dow    = _ABBREV_TO_DOW[today_abbrev]    # Sun=0 … Sat=6
-
-    if mode == "auto":
-        mode = "weekly" if today.weekday() == 6 else "tonight"  # weekday 6 = Sunday
-
-    # ── Locate current meal plan ──────────────────────────────────────────────
     if not WEEKLYPLAN_DIR.exists():
         return {"error": "No meal plans found.", "prep_guide": "", "mode": mode}
 
     dated = []
     for f in WEEKLYPLAN_DIR.glob("mealplan_*.json"):
         try:
-            d = date.fromisoformat(f.stem.replace("mealplan_", ""))
-            dated.append((d, f))
+            dated.append((date.fromisoformat(f.stem.replace("mealplan_", "")), f))
         except ValueError:
             continue
     dated.sort(key=lambda x: x[0], reverse=True)
@@ -4448,136 +4590,12 @@ def get_prep_guide(mode: str = "auto") -> dict:
         return {"error": "No current meal plan found.", "prep_guide": "", "mode": mode}
 
     week_start_str = plan_file.stem.replace("mealplan_", "")
-
     try:
         plan_data = json.loads(plan_file.read_text())
     except Exception:
         return {"error": "Could not read meal plan.", "prep_guide": "", "week_start": week_start_str, "mode": mode}
-    selected = {m["day"]: m["title"] for m in plan_data.get("meals", []) if m.get("title")}
 
-    if not selected:
-        return {"error": "Could not parse meals from plan.", "prep_guide": "", "week_start": week_start_str, "mode": mode}
-
-    recipes = _load_metadata()
-
-    # ── Tonight mode ──────────────────────────────────────────────────────────
-    if mode == "tonight":
-        tonight_meal = selected.get(today_abbrev)
-        # Tomorrow's 24h marinade has to start tonight, whatever tonight's dinner is.
-        head_start = "\n".join(_tomorrow_head_start(selected, today_abbrev, recipes))
-        if not tonight_meal:
-            return {
-                "prep_guide": f"No meal in the plan for today ({today_abbrev}).{head_start}",
-                "week_start": week_start_str,
-                "mode": "tonight",
-                "recipes_with_prep": [],
-                "recipes_without_prep": [],
-            }
-        key = _find_recipe_key(tonight_meal, recipes)
-        if not key:
-            return {
-                "prep_guide": f"No prep data found for {tonight_meal}.{head_start}",
-                "week_start": week_start_str,
-                "mode": "tonight",
-                "recipes_with_prep": [],
-                "recipes_without_prep": [tonight_meal],
-            }
-        prep  = recipes[key].get("prep_components", [])
-        notes = recipes[key].get("prep_notes", "")
-        if not prep:
-            guide = f"No advance prep needed for {tonight_meal} — cook as-is.{head_start}"
-            return {
-                "prep_guide": guide,
-                "week_start": week_start_str,
-                "mode": "tonight",
-                "recipes_with_prep": [],
-                "recipes_without_prep": [tonight_meal],
-            }
-        lines = [f"Prep for tonight — {tonight_meal}:"]
-        for p in prep:
-            lines.append(f"- {p}")
-        if notes:
-            lines.append(f"\nNote: {notes}")
-        if head_start:
-            lines.append(head_start)
-        return {
-            "prep_guide": "\n".join(lines),
-            "week_start": week_start_str,
-            "mode": "tonight",
-            "meal": tonight_meal,
-            "recipes_with_prep": [tonight_meal],
-            "recipes_without_prep": [],
-        }
-
-    # ── Weekly mode ───────────────────────────────────────────────────────────
-    # Only consider meals from today onward (past days are already cooked).
-    prep_now  = []   # safe to prep today
-    prep_dayof = []  # timing-sensitive — must be done day-of
-    no_prep   = []   # no prep_components in metadata
-
-    for day in DAYS_ORDER:
-        if day not in selected:
-            continue
-        meal_dow   = _ABBREV_TO_DOW[day]
-        days_until = meal_dow - today_dow   # negative = already past
-        if days_until < 0:
-            continue  # skip meals that have already passed
-
-        name = selected[day]
-        key  = _find_recipe_key(name, recipes)
-        if not key:
-            no_prep.append(name)
-            continue
-
-        prep  = recipes[key].get("prep_components", [])
-        notes = recipes[key].get("prep_notes", "")
-
-        if not prep:
-            no_prep.append(name)
-            continue
-
-        entry = {"meal": name, "day": day, "prep": prep, "notes": notes}
-        if day_before_note(name, recipes[key]) and days_until >= 1:
-            entry["day"] = f"{day} — start {DAYS_ORDER[DAYS_ORDER.index(day) - 1]}"
-        if _recipe_is_dayof(prep, notes, recipes[key]):
-            prep_dayof.append(entry)
-        else:
-            prep_now.append(entry)
-
-    # ── Format output ─────────────────────────────────────────────────────────
-    header = "Sunday prep:" if today_abbrev == "Sun" else "What you can prep now:"
-    sections: list[str] = []
-
-    if prep_now:
-        sections.append(header)
-        for e in prep_now:
-            sections.append(f"\n{e['meal']} ({e['day']}):")
-            for p in e["prep"]:
-                sections.append(f"  - {p}")
-            if e["notes"]:
-                sections.append(f"  Note: {e['notes']}")
-
-    if prep_dayof:
-        sections.append("\nDay-of only (timing-sensitive):")
-        for e in prep_dayof:
-            sections.append(f"\n{e['meal']} ({e['day']}):")
-            for p in e["prep"]:
-                sections.append(f"  - {p}")
-            if e["notes"]:
-                sections.append(f"  Note: {e['notes']}")
-
-    if not prep_now and not prep_dayof:
-        guide = "No advance prep needed for the remaining meals this week."
-    else:
-        guide = "\n".join(sections)
-
-    return {
-        "prep_guide":           guide,
-        "week_start":           week_start_str,
-        "mode":                 "weekly",
-        "recipes_with_prep":    [e["meal"] for e in prep_now + prep_dayof],
-        "recipes_without_prep": no_prep,
-    }
+    return {**_build_prep_guide(plan_data, today, _load_metadata(), mode), "week_start": week_start_str}
 
 
 @mcp.tool()

@@ -771,6 +771,77 @@ def check_cut_swap():
     (srv._TEST_DIR / "Zzz_Lime_Chicken.md").unlink(missing_ok=True)
 
 
+def check_prep_guide():
+    """Prep guide (Dec 15 2026): two-dish nights dropped, "cook as-is" for recipes
+    never classified, same-day shrimp under prep-now, get_prep_guide not an MCP tool."""
+    import asyncio
+    from unittest import mock
+    recipes = {
+        "Zzz Bulgogi":  {"prep_components": ["Slice steak", "Make marinade"], "prep_notes": "marinade keeps 2 days"},
+        "Zzz Rice":     {"ingredients_raw": ["2 cups rice"]},            # never classified
+        "Zzz Salad":    {"prep_components": [], "prep_notes": ""},       # classified: nothing ahead
+        "Zzz Shrimp":   {"prep_components": ["Peel shrimp"],
+                         "prep_notes": "Prepared shrimp should be cooked the same day."},
+    }
+    plan = {"meals": [
+        {"day": "Mon", "title": "Zzz Bulgogi + Zzz Rice",
+         "paired_recipes": [{"title": "Zzz Bulgogi"}, {"title": "Zzz Rice"}]},
+        {"day": "Tue", "title": "Zzz Salad"},
+        {"day": "Wed", "title": "Going Out to Eat"},
+        {"day": "Thu", "title": "Zzz Shrimp"},
+    ]}
+    monday = date(2030, 1, 7)
+    with mock.patch.object(srv, "_url_for_name", return_value="https://x/Zzz_Rice"):
+        t = srv._build_prep_guide(plan, monday, recipes, "auto")
+        w = srv._build_prep_guide(plan, monday, recipes, "weekly")
+        tue = srv._build_prep_guide(plan, date(2030, 1, 8), recipes, "tonight")
+        wed = srv._build_prep_guide(plan, date(2030, 1, 9), recipes, "tonight")
+    g = t["prep_guide"]
+    check("prep: auto on a weekday is tonight", t["mode"] == "tonight", t)
+    check("prep: two-dish night shows both dishes",
+          "Prep for tonight — Zzz Bulgogi" in g and "Slice steak" in g and "Zzz Rice" in g, g)
+    check("prep: unclassified recipe is 'no prep list yet' with link, not cook as-is",
+          "No prep list for Zzz Rice yet -- check the recipe: https://x/Zzz_Rice" in g and "cook as-is" not in g, g)
+    check("prep: tonight lists split by status",
+          t["recipes_with_prep"] == ["Zzz Bulgogi"] and t["recipes_missing_prep"] == ["Zzz Rice"], t)
+    check("prep: classified-empty recipe still says cook as-is",
+          tue["prep_guide"] == "No advance prep needed for Zzz Salad — cook as-is.", tue)
+    check("prep: eating-out night needs nothing", "Nothing to prep tonight" in wed["prep_guide"], wed)
+    wg = w["prep_guide"]
+    check("prep: weekly has the paired dish's prep", "Zzz Bulgogi (Mon):" in wg, wg)
+    check("prep: weekly lists missing prep with link",
+          "No prep list yet" in wg and "Zzz Rice https://x/Zzz_Rice" in wg, wg)
+    check("prep: same-day shrimp is day-of, not prep-now",
+          wg.index("Day-of only") < wg.index("Zzz Shrimp (Thu)"), wg)
+    check("prep: mixed note with make-ahead stays prep-now",
+          not srv._recipe_is_dayof(["Make glaze"], "glaze keeps 3 days; cook the pork same day", {}))
+    check("prep: past days skipped",
+          "Zzz Bulgogi" not in srv._build_prep_guide(plan, date(2030, 1, 8), recipes, "weekly")["prep_guide"])
+    tools = {x.name for x in asyncio.run(srv.mcp.list_tools())}
+    check("prep: get_prep_guide is an MCP tool, the helper is not",
+          "get_prep_guide" in tools and "_tomorrow_head_start" not in tools, sorted(tools))
+
+    # Intake: SMS-path recipes get a prep list; a failed call leaves the keys out.
+    data = {"title": "Zzz Prep Chicken", "time": "30 minutes", "cuisine": "",
+            "ingredients": ["1 lb chicken", "1 onion"], "instructions": ["Chop onion.", "Cook."]}
+    with mock.patch.object(srv, "RECIPES_DIR", srv._TEST_DIR), \
+         mock.patch.object(srv, "run_intake_checks", return_value=[]), \
+         mock.patch("prep_utils.classify_prep",
+                    return_value={"Zzz Prep Chicken": {"prep_components": ["Chop onion"], "prep_notes": ""}}), \
+         mock.patch("anthropic.Anthropic", side_effect=Exception("offline")):
+        srv._classify_and_write("Zzz Prep Chicken", data, "", "")
+    e = srv._load_metadata().get("Zzz Prep Chicken", {})
+    check("prep: intake writes prep_components", e.get("prep_components") == ["Chop onion"], str(e))
+    with mock.patch.object(srv, "RECIPES_DIR", srv._TEST_DIR), \
+         mock.patch.object(srv, "run_intake_checks", return_value=[]), \
+         mock.patch("anthropic.Anthropic", side_effect=Exception("offline")):
+        srv._classify_and_write("Zzz Prep Fail", {**data, "title": "Zzz Prep Fail"}, "", "")
+    e = srv._load_metadata().get("Zzz Prep Fail", {})
+    check("prep: failed prep call leaves keys out (retryable)", e and "prep_components" not in e, str(e))
+    for f in ("Zzz_Prep_Chicken.md", "Zzz_Prep_Fail.md"):
+        (srv._TEST_DIR / f).unlink(missing_ok=True)
+
+
 def check_cuisine_list():
     """ld+json recipeCuisine can be a list; the entry stores one string (Oct 2026:
     ["Chinese", "Taiwanese"] crashed Keanu's similarity check)."""
@@ -1231,6 +1302,7 @@ def run(week_start_str: str, keep: bool) -> int:
     check_add_to_menu_queue()
     check_cut_swap()
     check_cuisine_list()
+    check_prep_guide()
     check_recipe_lookup()
     check_post_finalize_swaps()
     check_swap_meal_confirm(selected)
