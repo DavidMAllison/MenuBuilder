@@ -2,6 +2,12 @@
 
 ## Dec 2026
 
+### Swap requests for pasta, salmon and seafood (Dec 15 2026)
+- "pasta"/"noodle" in a swap reason mapped to a "Pasta" label no recipe ever had: 0 matches, so a pasta request fell back to a random pick and "no more pasta" excluded nothing. `cs.is_pasta()` now checks the title and required ingredient lines (raw lines first, so "orzo, for serving" doesn't count): 45 pool recipes
+- "salmon" mapped to Fish, which excluded all 9 Salmon-labeled recipes. Now "salmon" -> Salmon, "fish" -> Fish + Salmon, "seafood" -> Fish + Salmon + Shrimp (`_in_reason_group()`)
+- Test: `check_swap_reason_groups()` fails if any swap keyword matches no recipe
+- Data: Spicy Beef Bulgogi restored from the Maangchi page (beef, green onion, mushroom and 3 steps were missing; page republished). Ignored: Chicken Fricassee, Kashmiri Rajma Curry and Sheet Pan Meatballs (truncated ingredients or steps, never cooked)
+
 ### Protein balance: ingredient-based labels, repeat-protein penalty, vegetarian night (Dec 15 2026)
 - Protein groups came from the title alone: Dal Tadka, Saag Paneer and the rajmas were "Other", baby back ribs/short ribs/chuck roast/pozole were "Other", Pasta with Sausage Ragu and Amatriciana were "Pasta/Veg". `cs.recipe_protein(name, meta)` now reads `ingredients_raw` + `ingredients`: no meat or fish = Vegetarian; broth/stock/bouillon, fish/oyster sauce and anchovy don't count. Main proteins outrank pork accents (bacon, pancetta...), a protein named in the title wins a tie, and the title can add meat but never make a dish vegetarian (catches truncated ingredient lists). "Pasta/Veg" is gone; "Other" now only means no ingredient data
 - Pool after relabel: 138 chicken, 79 pork, 44 vegetarian, 16 beef, 13 shrimp, 11 lamb, 9 salmon, 4 fish, 3 turkey

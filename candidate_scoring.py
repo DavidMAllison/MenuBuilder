@@ -152,6 +152,26 @@ def _proteins_in(text: str) -> list:
     return found
 
 
+_PASTA = re.compile(
+    r'\b(?:pasta|spaghetti|linguine|fettuccine|rigatoni|penne|orzo|ziti|pappardelle|tagliatelle'
+    r'|bucatini|orecchiette|farfalle|fusilli|ditalini|macaroni|lasagnae?|tortellini|ravioli|gnocchi'
+    r'|maltagliati|cavatappi|paccheri|campanelle|conchiglie|vermicelli|fideos?|noodles?|udon|ramen'
+    r'|soba|lo mein|chow mein)\b')
+
+
+def is_pasta(name: str, recipe: dict) -> bool:
+    """Pasta or noodle dish: named in the title or a required ingredient
+    (lines marked "(optional)" or "for serving" don't count). Not a protein
+    group -- a swap asking for "pasta" filters on this instead."""
+    if _PASTA.search(name.lower()):
+        return True
+    # Raw lines first: they keep "for serving" notes the parsed names drop
+    lines = [str(x) for x in (recipe.get('ingredients_raw') or [])] or [
+        str(i.get('name', '')) for i in (recipe.get('ingredients') or []) if isinstance(i, dict)]
+    return any(_PASTA.search(ln.lower()) for ln in lines
+               if 'optional' not in ln.lower() and 'for serving' not in ln.lower())
+
+
 def recipe_protein(name: str, recipe: dict) -> str:
     """Protein group for a recipe, decided by its ingredients.
 

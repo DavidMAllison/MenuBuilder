@@ -778,14 +778,26 @@ def _normalize_cuisine_direction(direction: str) -> tuple[str, Optional[str]]:
     return (direction.strip(), note)
 
 
-# Keywords in reason string that map to protein labels (matches _PROTEIN_KEYWORDS labels)
+# Keywords in a swap reason -> the group they ask for. Most are
+# cs.recipe_protein() labels; "Seafood" and "Pasta" are wider groups that
+# _in_reason_group() resolves (pasta isn't a protein, so no recipe is ever
+# labeled Pasta -- before Dec 15 2026 a "pasta" request matched nothing, and
+# "salmon" mapped to Fish, which excludes the Salmon-labeled recipes).
 _REASON_PROTEIN_MAP = [
-    ("grilled fish", "Fish"), ("fish", "Fish"), ("salmon", "Fish"), ("cod", "Fish"),
-    ("tilapia", "Fish"), ("seafood", "Fish"), ("shrimp", "Shrimp"),
+    ("grilled fish", "Fish"), ("fish", "Fish"), ("salmon", "Salmon"), ("cod", "Fish"),
+    ("tilapia", "Fish"), ("seafood", "Seafood"), ("shrimp", "Shrimp"),
     ("chicken", "Chicken"), ("beef", "Beef"), ("pork", "Pork"), ("ribs", "Pork"), ("lamb", "Lamb"),
     ("vegetarian", "Vegetarian"), ("veggie", "Vegetarian"), ("meatless", "Vegetarian"),
     ("pasta", "Pasta"), ("noodle", "Pasta"),
 ]
+_REASON_GROUP_LABELS = {"Fish": {"Fish", "Salmon"}, "Seafood": {"Fish", "Salmon", "Shrimp"}}
+
+
+def _in_reason_group(c: dict, group: str, recipes: dict) -> bool:
+    """Does candidate c belong to the group a swap reason asked for?"""
+    if group == "Pasta":
+        return cs.is_pasta(c["name"], recipes.get(c["name"], {}))
+    return c.get("protein") in _REASON_GROUP_LABELS.get(group, {group})
 
 # Multi-word phrases that flip a _REASON_PROTEIN_MAP match from "give me this" to
 # "not this again" — e.g. "too much shrimp" still contains "shrimp" but means the
@@ -3118,11 +3130,11 @@ def swap_meal(day: str, reason: str, replacement: str = "", cuisine_direction: s
         reason_protein = reason_match[1] if reason_match else None
         is_negated = _reason_negates_protein(reason_lower, reason_match[0]) if reason_match else False
         if reason_protein and is_negated:
-            protein_filtered = [c for c in eligible if c["protein"] != reason_protein]
+            protein_filtered = [c for c in eligible if not _in_reason_group(c, reason_protein, all_recipes)]
             if protein_filtered:
                 eligible = protein_filtered
         elif reason_protein:
-            protein_filtered = [c for c in eligible if c["protein"] == reason_protein]
+            protein_filtered = [c for c in eligible if _in_reason_group(c, reason_protein, all_recipes)]
             if protein_filtered:
                 eligible = protein_filtered
             else:

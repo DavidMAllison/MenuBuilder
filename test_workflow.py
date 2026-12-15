@@ -221,6 +221,26 @@ def check_protein_labels():
         check(f"protein label: {name} -> {want}", got == want, f"got {got}")
 
 
+def check_swap_reason_groups():
+    """Every keyword a swap reason can name matches real recipes. Before Dec 15
+    2026 "pasta"/"noodle" mapped to a label no recipe had (0 matches) and
+    "salmon" mapped to Fish, which left out every Salmon-labeled recipe."""
+    recipes = srv._load_metadata()
+    cands = srv._load_candidates()
+    for kw, group in srv._REASON_PROTEIN_MAP:
+        n = sum(srv._in_reason_group(c, group, recipes) for c in cands)
+        check(f"swap reason '{kw}' matches recipes", n > 0, f"{group}: {n}")
+    salmon = {"name": "Zz Salmon", "protein": "Salmon"}
+    check("swap reason: salmon counts as fish", srv._in_reason_group(salmon, "Fish", {}))
+    check("swap reason: salmon counts as seafood", srv._in_reason_group(salmon, "Seafood", {}))
+    pasta = {"name": "Zz Dinner", "protein": "Pork"}
+    meta = {"Zz Dinner": {"ingredients_raw": ["1 lb rigatoni", "1 lb sausage"]}}
+    check("swap reason: rigatoni dish counts as pasta", srv._in_reason_group(pasta, "Pasta", meta))
+    side = {"Zz Dinner": {"ingredients_raw": ["4 chicken thighs", "orzo, for serving"]}}
+    check("swap reason: pasta only for serving isn't a pasta dish",
+          not srv._in_reason_group(pasta, "Pasta", side))
+
+
 def check_protein_balance(weeks=150):
     """On the real collection, chicken no longer fills most of the week and
     every week has a vegetarian night. Before Dec 15 2026: 4.5 chicken a week,
@@ -1355,6 +1375,7 @@ def run(week_start_str: str, keep: bool) -> int:
     check_named_dish_placement()
     check_selection_variety()
     check_protein_labels()
+    check_swap_reason_groups()
     check_protein_balance()
     check_current_plan_file()
     check_needs_review_excluded()
