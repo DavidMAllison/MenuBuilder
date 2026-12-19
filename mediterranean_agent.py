@@ -349,6 +349,20 @@ TOOLS = [
     *({"name": name, "description": desc, "input_schema": _SEARCH_SCHEMA}
       for name, (_fn, _label, desc) in SOURCES.items()),
     {
+        "name": "keep_recipe",
+        "description": (
+            "Keep a fetched recipe that clears the bar (as written, or with small swaps). "
+            "Only kept recipes are saved; anything fetched but not kept is discarded."
+        ),
+        "input_schema": {
+            "type": "object",
+            "properties": {
+                "url": {"type": "string", "description": "URL of a recipe you fetched with fetch_recipe"},
+            },
+            "required": ["url"],
+        },
+    },
+    {
         "name": "fetch_recipe",
         "description": (
             "Fetch a recipe page and extract title, ingredients, instructions, and timing. "
@@ -389,6 +403,7 @@ Rules:
 - Only fetch URLs returned by search tools. Never guess or construct URLs.
 - Aim for 3-5 valid recipes with full ingredients and instructions per request; try another source or query if a search comes back thin.
 - Skip pages that return errors or have no ingredients/instructions.
+- After fetching, call keep_recipe for each recipe that qualifies (as written or with small swaps). Don't keep the rest -- fetched recipes you don't keep are discarded.
 - At the end, write a brief plain-text summary of what you found."""
 
 _CACHED_SYSTEM = [{"type": "text", "text": SYSTEM, "cache_control": {"type": "ephemeral"}}]
@@ -400,6 +415,11 @@ def run_agent(user_request: str) -> list[dict]:
     print(f"\nSearching: {user_request}\n")
 
     found_recipes = []
+    # Fetched pages wait here; only the ones the model keeps (keep_recipe) are
+    # queued. Before Dec 2026 every successful fetch was queued, so recipes the
+    # model itself rejected (a prosciutto-and-salami panzanella) reached the
+    # menu site's New view.
+    fetched: dict[str, dict] = {}
 
     while True:
         response = client.messages.create(
@@ -448,7 +468,19 @@ def run_agent(user_request: str) -> list[dict]:
                     print(f"  Got: {title}" + (f" ({time_str})" if time_str else ""))
                     if result.get("ingredients") and result.get("instructions"):
                         result["source"] = _source_label(result["url"])
-                        found_recipes.append(result)
+                        fetched[result["url"].rstrip("/")] = result
+
+            elif name == "keep_recipe":
+                key = inp["url"].rstrip("/")
+                recipe = fetched.get(key)
+                if recipe is None:
+                    result = {"error": "Not a fetched recipe -- fetch_recipe it first (full ingredients and steps)."}
+                elif any(r is recipe for r in found_recipes):
+                    result = {"ok": True, "note": "already kept"}
+                else:
+                    found_recipes.append(recipe)
+                    print(f"  Kept: {recipe.get('title', key)}")
+                    result = {"ok": True, "kept": recipe.get("title", key)}
 
             else:
                 result = {"error": f"Unknown tool: {name}"}
