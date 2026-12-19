@@ -125,7 +125,8 @@ def protein_label(name: str) -> str:
 # bacon is Chicken while a pasta whose only meat is pancetta is Pork.
 _MAIN_PROTEINS = [
     ('Salmon', r'\bsalmon'),
-    ('Fish', r'\b(?:tuna|fish|cod|tilapia|halibut|snapper|mahi|sea bass|branzino|trout|swordfish|catfish|haddock|sardine)'),
+    ('Fish', r'\b(?:tuna|fish|cod|tilapia|halibut|snapper|mahi|sea bass|branzino|trout|swordfish|catfish|haddock|sardine'
+             r'|flounder|pollock|grouper|mackerel|barramundi|hake|sea bream|orata|rockfish|striped bass|sole\b)'),
     ('Shrimp', r'\b(?:shrimp|prawn|scallop|squid|calamari|clams?\b|mussel|crab|lobster|octopus|seafood)'),
     ('Beef', r'\b(?:beef|chuck|short ribs?|brisket|sirloin|flank|ribeye|rib-eye|oxtail|veal)|(?<!cauliflower )\bsteaks?\b'),
     ('Lamb', r'\b(?:lamb|mutton)\b|\bgoat\b(?! cheese)'),

@@ -277,6 +277,8 @@ def check_protein_labels():
             "1 lb mixed mushrooms", "2 (15-oz) cans cannellini beans",
             "2 tsp mushroom, beef, or chicken stock base"]}, "Vegetarian"),
         ("Beef Stew", {"ingredients_raw": ["2 lbs beef chuck, cubed", "4 cups beef broth"]}, "Beef"),
+        ("Pan-Seared Flounder", {"ingredients_raw": ["6 skinless flounder fillets", "10 oz cherry tomatoes"]},
+         "Fish"),
         ("Mystery Dish", {}, "Other"),
     ]
     for name, meta, want in cases:
