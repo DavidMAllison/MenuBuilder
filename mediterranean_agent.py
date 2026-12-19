@@ -420,7 +420,7 @@ def run_agent(user_request: str) -> list[dict]:
 
     while True:
         response = client.messages.create(
-            model="claude-opus-4-7",
+            model="claude-sonnet-5-5",
             max_tokens=4096,
             thinking={"type": "adaptive"},
             system=_CACHED_SYSTEM,
