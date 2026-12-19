@@ -112,6 +112,11 @@ def _write_tokens(picks: list) -> dict:
             "cuisine":      r.get("cuisine", ""),
             "yield":        r.get("yield", ""),
             "video_url":    r.get("video_url", ""),
+            # The tag that put it in the email, so Add reuses it (no second call)
+            "health":       r.get("health", ""),
+            "med_inspired": r.get("med_inspired"),
+            "healthy_swaps": r.get("healthy_swaps", []),
+            "side_dish":    r.get("side_dish", False),
             "batch_id":     batch_id,
             "created_at":   created_at,
             "used":         False,

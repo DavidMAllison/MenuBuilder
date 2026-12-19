@@ -106,6 +106,10 @@ def print_group(title, items, limit=6):
         garden_tag = f' [GARDEN: {garden[0]}]' if garden else ''
         grill_tag = ' [GRILL]' if c['is_grill'] else ''
         new_tag = ' [NEW]' if c['times_cooked'] == 0 else ''
+        # Mediterranean-inspired week (Dec 19 2026): untagged = uses the one cheat night
+        med_tag = ' [MED]' if c.get('med_inspired') else ' [CHEAT]'
+        salad_tag = ' [SALAD]' if c.get('is_salad') else ''
+        side_tag = ' [+SIDE SALAD]' if c.get('needs_veg_side') else ''
         kid_tag = ' [KID ✓]' if c.get('kid_approved') else ''
         pref_tag = ' [FAMILY: AVOID]' if c.get('preference_flagged') else ''
         adult_score = c.get('adult_score')
@@ -123,7 +127,7 @@ def print_group(title, items, limit=6):
         else:
             pantry_tag = ''
         fam_tag = cuisine_family(c['cuisine'])
-        print(f"    - {c['name']}{effort_tag}{garden_tag}{grill_tag}{new_tag}{kid_tag}{pref_tag}{score_tag}{stock_tag}{pantry_tag} | {c['cuisine']}{fam_tag} | {c['health']} | {time_str} | {last_str}")
+        print(f"    - {c['name']}{med_tag}{salad_tag}{side_tag}{effort_tag}{garden_tag}{grill_tag}{new_tag}{kid_tag}{pref_tag}{score_tag}{stock_tag}{pantry_tag} | {c['cuisine']}{fam_tag} | {c['health']} | {time_str} | {last_str}")
 
 
 def main():
@@ -159,6 +163,9 @@ def main():
                 'times_cooked': c['times_cooked'],
                 'last_cooked':  c['last_cooked'],
                 'score':      c['score'],
+                'med_inspired': c['med_inspired'],
+                'is_salad':   c['is_salad'],
+                'needs_veg_side': c['needs_veg_side'],
             })
         print(_json.dumps(out))
         return
@@ -192,6 +199,8 @@ def main():
         print("** GRILL SEASON -- grill options highlighted **")
     if quick_days:
         print(f"Busy nights (prefer LOW/MED effort): {', '.join(quick_days).upper()}")
+    print("DIET: every night [MED] except at most one [CHEAT]; one [SALAD] night; "
+          "[+SIDE SALAD] dinners get a green salad")
 
     quick = [c for c in candidates if c['is_quick']]
     standard = [c for c in candidates if not c['is_quick'] and c['meal_type'] == 'Weeknight']

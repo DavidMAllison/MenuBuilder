@@ -37,6 +37,22 @@ SWAPS_HEADING = "## Healthier Swaps"
 _SIDE_SALAD_RE = re.compile(r"\bwith\b.*\bsalad\b", re.IGNORECASE)
 
 
+_SOUP_KEYWORDS = [
+    "soup", "stew", "chowder", "bisque", "gumbo", "posole", "pozole",
+    "minestrone", "jjigae",
+]
+# "chili" deliberately excluded -- too often a spice modifier ("chili-rubbed",
+# "chili oil", "chili powder") rather than the dish. Tag actual chili
+# recipes manually.
+
+
+def infer_is_soup(title: str) -> bool:
+    """Keyword match on title -- soup and stew are treated as one tag per
+    David's request; a stew is soup enough for this purpose."""
+    t = title.lower()
+    return any(w in t for w in _SOUP_KEYWORDS)
+
+
 def infer_is_salad(title: str) -> bool:
     """Main-dish salad by title. "X with Y Salad" is a side salad; wraps are
     wraps. Title-only, like is_soup -- correct misses by hand in the JSON."""
@@ -201,7 +217,7 @@ def classify_diet(title: str, ingredients: list, instructions: Optional[list] = 
 
 def diet_fields(title: str, diet: Optional[dict]) -> dict:
     """The recipe_metadata.json fields for a classify_diet result."""
-    out = {"is_salad": infer_is_salad(title)}
+    out = {"is_salad": infer_is_salad(title), "is_soup": infer_is_soup(title)}
     if diet is not None:
         out["med_inspired"] = diet["med_inspired"]
         if diet["healthy_swaps"]:

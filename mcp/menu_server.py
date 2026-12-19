@@ -1600,22 +1600,33 @@ def _claude_swap(text: str, selected: dict, cuisine_direction: Optional[str]) ->
     want_idea = any(kw in text.lower() for kw in ("idea", "new", "something different", "haven't tried", "never had"))
 
     recipes = _load_metadata()
+
+    # Same dinner gates as the planner: no unreviewed, held, lunch-only or
+    # side-dish recipes. And one cheat night a week (Dec 19 2026): once the
+    # plan holds one, only Mediterranean-inspired replacements are offered,
+    # unless she asks for a treat.
+    cheat_used = sum(1 for n in already_selected
+                     if (k := _find_recipe_key(n, recipes)) and recipes[k].get("med_inspired") is not True)
+    healthy_only = (cheat_used >= _CHEAT_NIGHTS_PER_WEEK
+                    and not any(kw in text.lower() for kw in _CHEAT_REASON_WORDS))
+
+    def _dinner_ok(name, meta):
+        return (meta.get("status") not in ("disliked", "ignored")
+                and name not in already_selected
+                and not any(h in name.lower() for h in HIATUS_PROTEINS)
+                and not meta.get("needs_review") and not meta.get("recommend_hold")
+                and not meta.get("side_dish")
+                and str(meta.get("meal_type", "")).strip().lower() != "lunch"
+                and (not healthy_only or meta.get("med_inspired") is True))
+
     active_candidates = [
-        (name, meta)
-        for name, meta in recipes.items()
-        if meta.get("status") not in ("disliked", "ignored")
-        and meta.get("times_cooked", 0) > 0
-        and name not in already_selected
-        and not any(h in name.lower() for h in HIATUS_PROTEINS)
+        (name, meta) for name, meta in recipes.items()
+        if _dinner_ok(name, meta) and meta.get("times_cooked", 0) > 0
     ]
     # "idea_candidates" = untried recipes (times_cooked == 0), regardless of status
     idea_candidates = [
-        (name, meta)
-        for name, meta in recipes.items()
-        if meta.get("status") not in ("disliked", "ignored")
-        and meta.get("times_cooked", 0) == 0
-        and name not in already_selected
-        and not any(h in name.lower() for h in HIATUS_PROTEINS)
+        (name, meta) for name, meta in recipes.items()
+        if _dinner_ok(name, meta) and meta.get("times_cooked", 0) == 0
     ]
 
     def _score(item):
@@ -5298,7 +5309,8 @@ def send_partner_recipe_batch() -> dict:
         for i, p in enumerate(batch["picks"])
     ]
     message = (
-        "5 new recipe ideas to look through when you get a sec:\n"
+        f"{len(batch['picks'])} new recipe idea{'s' if len(batch['picks']) != 1 else ''} "
+        "to look through when you get a sec:\n"
         + "\n".join(lines)
         + f"\n{review_url}"
     )

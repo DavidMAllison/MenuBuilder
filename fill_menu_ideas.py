@@ -612,20 +612,9 @@ def _infer_cooking_method(title: str, instructions: list[str]) -> str:
     return "stovetop"
 
 
-_SOUP_KEYWORDS = [
-    "soup", "stew", "chowder", "bisque", "gumbo", "posole", "pozole",
-    "minestrone", "jjigae",
-]
-# "chili" deliberately excluded -- too often a spice modifier ("chili-rubbed",
-# "chili oil", "chili powder") rather than the dish. Tag actual chili
-# recipes manually.
-
-
-def _infer_is_soup(title: str) -> bool:
-    """Keyword match on title -- soup and stew are treated as one tag per
-    David's request; a stew is soup enough for this purpose."""
-    t = title.lower()
-    return any(w in t for w in _SOUP_KEYWORDS)
+# Lives in healthy_swaps.py with infer_is_salad, so diet_fields() sets it on
+# every intake path (the SMS path never set it before Dec 19 2026).
+from healthy_swaps import infer_is_soup as _infer_is_soup  # noqa: E402,F401
 
 
 def _iso_to_minutes(iso: str) -> int:

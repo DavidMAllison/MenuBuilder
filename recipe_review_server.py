@@ -720,6 +720,11 @@ def email_action_confirm_submit():
         "cuisine":      rec.get("cuisine", ""),
         "yield":        rec.get("yield", ""),
         "video_url":    rec.get("video_url", ""),
+        # Stored diet tag from the email build (stored_diet() reuses it)
+            "health":       rec.get("health", ""),
+            "med_inspired": rec.get("med_inspired"),
+            "healthy_swaps": rec.get("healthy_swaps", []),
+            "side_dish":    rec.get("side_dish", False),
     }
 
     if action == "remove":

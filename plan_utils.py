@@ -363,10 +363,12 @@ def build_shopping_csv(selected: dict, week_start: date, recipes: dict,
                 if key:
                     sat_date = (week_start - timedelta(days=2)).isoformat()
                     structured = recipes[key].get("ingredients", [])
+                    swaps = recipes[key].get("healthy_swaps")  # always on, like dinners
                     if structured:
-                        _add_structured(structured, f"{_PARTNER_NAME}'s lunch", sat_date)
+                        _add_structured(apply_swaps(structured, swaps), f"{_PARTNER_NAME}'s lunch", sat_date)
                     else:
-                        _add_raw(recipes[key].get("ingredients_raw", []), f"{_PARTNER_NAME}'s lunch", sat_date)
+                        _add_raw(apply_swaps(recipes[key].get("ingredients_raw", []), swaps, raw=True),
+                                 f"{_PARTNER_NAME}'s lunch", sat_date)
         except Exception:
             pass
 

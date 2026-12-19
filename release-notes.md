@@ -2,6 +2,15 @@
 
 ## Dec 2026
 
+### End-to-end scan fixes (Dec 19 2026)
+- Post-finalize swap of a new or idea recipe (`meal_swap.py`) now runs the same diet classification as other intake (it came in untagged, so every later week counted it as the cheat night); the page gets its Healthier Swaps section. Already-tagged ideas reuse their tag
+- Partner's free-text swaps (`_claude_swap`): the planner's dinner gates (no needs_review, recommend_hold, lunch-only or side dishes) and the one-cheat rule -- healthy replacements only once the cheat is used, unless she asks for a treat
+- Weekly email tokens carry `health`/`med_inspired`/`healthy_swaps`/`side_dish`, so Add from the email reuses the tag instead of classifying again
+- Partner batch text gives the real count instead of always "5"
+- `suggest_meals.py` shows [MED] / [CHEAT] / [SALAD] / [+SIDE SALAD] and the diet rule line
+- Partner's lunch shopping rows apply swaps
+- `is_soup` moved to `healthy_swaps.infer_is_soup()` and set by `diet_fields()`, so SMS intake sets it too (it never did)
+
 ### Mediterranean week: one cheat night, salad night, side salads (Dec 19 2026)
 - Planner (`_select_meals`): every night `med_inspired` except at most one cheat night (`_CHEAT_NIGHTS_PER_WEEK`); queued and named dishes still go in and use it up; the last-resort fill relaxes the cuisine cap before the cheat limit. One main-dish salad night a week (`is_salad`), placed like the vegetarian night. 300 simulated weeks: never 2+ cheat nights, a salad night every week
 - Swaps: with a cheat already on another night, an auto-picked replacement is Mediterranean-inspired; "cheat"/"treat"/"something fun" asks for one; a named dish wins either way

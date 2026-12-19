@@ -26,6 +26,7 @@ from typing import Dict, Optional, Tuple
 
 
 from github_sync import request_publish
+from healthy_swaps import classify_diet, diet_fields, stored_diet
 from gui_launch import request_gui_launch
 from intake_checks import condiment_links, run_intake_checks
 from plan_utils import (
@@ -235,7 +236,7 @@ def _parse_ingredient(s: str) -> dict:
 # ---------------------------------------------------------------------------
 
 def _create_recipe_md(recipe: dict, source_url: str, source_name: str,
-                      condiments: Optional[dict] = None) -> Path:
+                      condiments: Optional[dict] = None, swaps: Optional[list] = None) -> Path:
     """source_url/source_name aren't written into the file — the caller
     persists source_url to recipe_metadata.json, and the GitHub Pages
     template renders attribution from there. See recipe_md.py for the
@@ -248,6 +249,7 @@ def _create_recipe_md(recipe: dict, source_url: str, source_name: str,
         ingredients=recipe.get("ingredients", []),
         instructions=recipe.get("instructions", []),
         condiments=condiments,
+        swaps=swaps,
     )
     path.write_text(content, encoding="utf-8")
     return path
@@ -532,8 +534,18 @@ def execute_swap(
             recipe_data = {**recipe_data, "ingredients": ingredients_raw, "instructions": instructions}
             parsed_ingredients = [_parse_ingredient(i) for i in ingredients_raw]
 
+        # Health + Mediterranean-inspired tag + swaps, the same single call
+        # every intake path makes -- without it a recipe swapped in here was
+        # untagged, so every future week treated it as the cheat night.
+        # An idea that was already tagged keeps its tags (no call).
+        diet = stored_diet(prior) if prior else None
+        if diet is None:
+            diet = classify_diet(title, ingredients_raw, instructions)
+            if diet and not prior.get("health"):
+                health = diet["health"]
         _create_recipe_md(recipe_data, incoming_url or "", source_name,
-                          condiments=condiment_links(checks))
+                          condiments=condiment_links(checks),
+                          swaps=(diet or {}).get("healthy_swaps"))
 
         from candidate_scoring import parse_minutes
         from fill_menu_ideas import _infer_cooking_method
@@ -564,6 +576,7 @@ def execute_swap(
         for k in ("advance_prep_hours", "condiment_deps", "intake_warnings"):
             if checks.get(k):
                 entry[k] = checks[k]
+        entry.update(diet_fields(title, diet))  # also is_salad / is_soup
         recipes[canonical_name] = entry
         data["recipes"] = recipes
         _save_metadata(data)

@@ -1141,6 +1141,39 @@ def check_healthy_swaps():
     with mock.patch.object(meal_costing, "_match_override", side_effect=lambda n: 1.0 if "turkey" in n else None):
         cost = meal_costing.estimate_recipe_cost(lean, {})
     check("costing: prices the swapped ingredient", cost["cost_ingredients_matched"] == 1, str(cost))
+    check("intake: is_soup set on every path via diet_fields",
+          hs.diet_fields("Chicken Tortilla Soup", None)["is_soup"] is True
+          and hs.diet_fields("Grilled Chicken", None)["is_soup"] is False)
+
+    # Partner's free-text swap: once the week has its cheat, only healthy
+    # dinners are offered to the model; sides/unreviewed never are
+    prompts = []
+    class _Msgs:
+        def create(self, **kw):
+            prompts.append(kw["messages"][0]["content"])
+            raise RuntimeError("stop after capturing the prompt")
+    class _Client:
+        def __init__(self, *a, **k):
+            self.messages = _Msgs()
+    fake_meta = {
+        "Zz Cheat Ribs": {"status": "active", "times_cooked": 2, "med_inspired": False},
+        "Zz Cheat Pizza": {"status": "active", "times_cooked": 2, "med_inspired": False},
+        "Zz Fish": {"status": "active", "times_cooked": 2, "med_inspired": True},
+        "Zz Side": {"status": "active", "times_cooked": 2, "med_inspired": True, "side_dish": True},
+        "Zz Unreviewed": {"status": "active", "times_cooked": 0, "med_inspired": True, "needs_review": True},
+    }
+    import os
+    import anthropic as _anth
+    with mock.patch.object(srv, "_load_metadata", return_value=fake_meta), \
+         mock.patch.object(_anth, "Anthropic", _Client), \
+         mock.patch.dict(os.environ, {"ANTHROPIC_API_KEY": "x"}):
+        srv._claude_swap("something lighter Tuesday", {"Mon": "Zz Cheat Ribs", "Tue": "Zz Fish"}, None)
+        srv._claude_swap("we want a treat Tuesday", {"Mon": "Zz Cheat Ribs", "Tue": "Zz Fish"}, None)
+    check("partner swap: no second cheat offered once the cheat is used",
+          prompts and "Zz Cheat Pizza" not in prompts[0], prompts[0][-300:] if prompts else "no prompt")
+    check("partner swap: a treat request can get the cheat", len(prompts) > 1 and "Zz Cheat Pizza" in prompts[1])
+    check("partner swap: side dishes and unreviewed never offered",
+          prompts and "Zz Side" not in prompts[0] and "Zz Unreviewed" not in prompts[0])
 
 
 def check_cuisine_list():
@@ -1274,6 +1307,24 @@ def check_post_finalize_swaps():
               "Miso Chicken" in r["garlic"]["Notes"] and "Lemon Chicken" in r["garlic"]["Notes"]
               and "Soy Salmon" not in r["garlic"]["Notes"], str(r.get("garlic")))
         check("swap: outgoing-only rows removed", "salmon" not in r, str(list(r)))
+
+        # A brand-new recipe swapped in gets the same diet classification as
+        # any intake (Dec 19 2026: it came in untagged -> a permanent cheat)
+        diet = {"health": "Heart-Healthy", "med_inspired": True, "side_dish": False, "healthy_swaps": [
+            {"swap": "Less butter", "replace": "butter", "with": {"name": "butter", "quantity": "1", "unit": "tbsp"}}]}
+        new = {"title": "Zz Lentil Stew", "time": "40 minutes", "ingredients": ["1 cup lentils", "4 tbsp butter"],
+               "instructions": ["Simmer the lentils.", "Stir in the butter."]}
+        with mock.patch.object(ms, "classify_diet", return_value=diet) as cd, \
+             mock.patch.object(ms, "run_intake_checks", return_value=[]), \
+             mock.patch.object(ms, "request_publish"), \
+             mock.patch.object(ms, "_recipes_dir", return_value=tmp):
+            res = ms.execute_swap("Mon 10/26", "Lemon Chicken", incoming_content=new)
+        entry = saved[-1]["recipes"].get("Zz Lentil Stew", {}) if saved else {}
+        md = (tmp / "Zz_Lentil_Stew.md").read_text() if (tmp / "Zz_Lentil_Stew.md").exists() else ""
+        check("swap-in new recipe: classified once and tagged",
+              res.get("success") and cd.call_count == 1 and entry.get("med_inspired") is True
+              and entry.get("healthy_swaps") and entry.get("is_soup") is True, str(res) + str(entry)[:300])
+        check("swap-in new recipe: page has the swaps section", "Healthier Swaps" in md, md[-200:])
     finally:
         for pt in patches:
             pt.stop()
