@@ -273,6 +273,10 @@ def check_protein_labels():
         ("Tan Tan Ramen", {"ingredients_raw": ["8 oz ground pork (or any other ground meat)"]}, "Pork"),
         ("Goat Cheese Tart", {"ingredients_raw": ["4 oz goat cheese", "1 sheet puff pastry"]}, "Vegetarian"),
         ("Celery Soup", {"ingredients_raw": ["4 celery ribs", "1 onion"]}, "Vegetarian"),
+        ("Creamy White Bean Stroganoff", {"ingredients_raw": [
+            "1 lb mixed mushrooms", "2 (15-oz) cans cannellini beans",
+            "2 tsp mushroom, beef, or chicken stock base"]}, "Vegetarian"),
+        ("Beef Stew", {"ingredients_raw": ["2 lbs beef chuck, cubed", "4 cups beef broth"]}, "Beef"),
         ("Mystery Dish", {}, "Other"),
     ]
     for name, meta, want in cases:

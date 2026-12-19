@@ -139,8 +139,12 @@ _ACCENT_PROTEINS = [
 # Lines that name an animal but aren't a serving of meat: broth, stock and
 # bouillon (including "chicken or vegetable broth"), plus fish/oyster sauce
 # and anchovy, which season a dish rather than make it a meat night.
+# A comma list of stock words counts too: "mushroom, beef, or chicken stock
+# base" in a vegetarian stroganoff made it Beef (Dec 2026).
+_STOCK_WORD = r'(?:chicken|beef|pork|turkey|fish|seafood|bone|vegetable|veggie|mushroom)'
 _NOT_MEAT = re.compile(
     r'\b(?:chicken|beef|pork|turkey|fish|seafood|bone|vegetable|veggie)'
+    r'(?:,?\s+(?:or\s+|and\s+)?' + _STOCK_WORD + r')*'
     r'(?:\s+or\s+\w+)?[- ](?:broth|stock|bouillon|base|demi-glace)'
     r'|\b(?:fish|oyster) sauce|\bfish[- ]fingers?[- ]sized|\banchov\w*|\bdashi')
 
