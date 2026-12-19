@@ -2,10 +2,15 @@
 """
 mediterranean_agent.py -- Find Mediterranean recipes from authoritative sites.
 
-Sources:
-  - themediterraneandish.com (Suzy Kazan) — search-based, ld+json
-  - mygreekdish.com           — sitemap-based, ld+json
-  - feastingathome.com        — search-based, ld+json (Levantine / Middle Eastern)
+Finds healthy Mediterranean-diet dinners (healthy_swaps.MED_RUBRIC is the bar).
+
+Sources (all WordPress + ld+json, Pattern 1 in recipe_source_patterns.md):
+  - mediterraneanliving.com    — Bill Bradley, RD; /?s= search
+  - olivetomato.com            — Elena Paravantes, MS, RD; /?s= search
+  - dishingouthealth.com       — Jamie Vespa, MS, RD; sitemap slug match (search isn't server-rendered)
+  - themediterraneandish.com   — Suzy Karadsheh; /?s= search
+  - feastingathome.com         — Sylvia Fountaine; /?s= search
+  (mygreekdish.com dropped Dec 2026 -- cuisine-only, no health angle, 163 recipes.)
 
 Usage:
   python3 mediterranean_agent.py "Greek lemon chicken"
@@ -26,6 +31,8 @@ import httpx
 from bs4 import BeautifulSoup
 import anthropic
 
+from healthy_swaps import MED_RUBRIC
+
 if not os.environ.get("ANTHROPIC_API_KEY"):
     env_path = Path.home() / "projects/personal/sms-assistant/.env"
     if env_path.exists():
@@ -35,11 +42,10 @@ if not os.environ.get("ANTHROPIC_API_KEY"):
                 break
 
 RESULTS_PATH = Path.home() / "Dropbox/LLMContext/cooking/agent_results/mediterranean_agent_results.json"
-HEADERS = {"User-Agent": "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36"}
-
-_MGD_CACHE = Path(f"/tmp/mygreekdish_urls_{os.getuid()}.json")
-_MGD_TTL   = 86400  # 24 hours
-_MGD_SKIP  = re.compile(r"(dessert|cake|cookie|bread|pastry|baklava|pie|tart|biscuit|muffin|semolina)")
+# httpx's own User-Agent. A spoofed browser string ("Mozilla/5.0 ...") is what
+# The Mediterranean Dish and Feasting at Home block with 403 (Dec 2026) -- an
+# honest client UA is served normally, and their robots.txt allows crawling.
+HEADERS: dict = {}
 
 client = anthropic.Anthropic()
 
@@ -87,111 +93,101 @@ def _extract_video_url(item: dict) -> str:
 
 
 # ---------------------------------------------------------------------------
-# The Mediterranean Dish (themediterraneandish.com)
+# Search -- five sources, all WordPress. Four take /?s= search; Dishing Out
+# Health's search page doesn't render results server-side, so it's matched
+# against its sitemap instead.
 # ---------------------------------------------------------------------------
 
-def search_mediterranean_dish(query: str, max_results: int = 10) -> list[dict]:
-    """Search themediterraneandish.com for Mediterranean recipes."""
-    url = f"https://www.themediterraneandish.com/?s={query.replace(' ', '+')}"
+# Titles that are articles or round-ups, not one recipe -- fetching them finds
+# no Recipe schema and wastes a turn ("15 Easy Baked Salmon Recipes", "The
+# Best Fish to Eat: What You Need to Know", "35+ Healthy Lentil Recipes").
+_NOT_A_RECIPE = re.compile(
+    r"^\s*\d+\+?\s|\brecipes\b|\bideas\b|what you need|\bguide\b|shopping list|"
+    r"\bbenefits\b|\bdiet (?:and|for|vs)\b|\bmeal plan\b|\bvs\.?\s",
+    re.IGNORECASE,
+)
+_SKIP_PATH = re.compile(r"/(?:category|tag|author|page|recipe-index|about|contact)/")
+
+
+def is_recipe_title(title: str) -> bool:
+    return bool(title) and not _NOT_A_RECIPE.search(title)
+
+
+def _wp_search(domain: str, query: str, max_results: int = 10) -> list[dict]:
+    """WordPress /?s= search -> [{title, url}], round-ups and articles dropped."""
     try:
         with httpx.Client(timeout=15, follow_redirects=True) as http:
-            resp = http.get(url, headers=HEADERS)
-            resp.raise_for_status()
+            resp = http.get(f"https://{domain}/", params={"s": query}, headers=HEADERS)
     except Exception as e:
         return [{"error": str(e)}]
-
+    if not resp.text:
+        return [{"error": f"empty response ({resp.status_code})"}]
     soup = BeautifulSoup(resp.text, "html.parser")
-    results = []
-    seen_urls = set()
-
-    for article in soup.find_all("article"):
-        link = article.find("a", href=True)
-        title_el = article.find(["h2", "h3", "h4"])
-        if not link or not title_el:
+    site = domain.removeprefix("www.")
+    results, seen = [], set()
+    for a in soup.select("article a[href], h2 a[href], h3 a[href]"):
+        href = a["href"].split("#")[0]
+        title = a.get_text(" ", strip=True)
+        if site not in href or href in seen or _SKIP_PATH.search(href) or len(title) < 8:
             continue
-        href = link["href"]
-        if href in seen_urls or "themediterraneandish.com" not in href:
-            continue
-        if any(p in href for p in ("/category/", "/tag/", "/author/", "/page/")):
-            continue
-        seen_urls.add(href)
-        results.append({"title": title_el.get_text(strip=True), "url": href})
-        if len(results) >= max_results:
-            break
-
-    return results
-
-
-# ---------------------------------------------------------------------------
-# My Greek Dish (mygreekdish.com) — sitemap-based
-# ---------------------------------------------------------------------------
-
-def _load_mgd_urls() -> list[str]:
-    """Load My Greek Dish recipe URLs from cache or sitemap."""
-    if _MGD_CACHE.exists() and time_mod.time() - _MGD_CACHE.stat().st_mtime < _MGD_TTL:
-        return json.loads(_MGD_CACHE.read_text(encoding="utf-8"))
-    try:
-        with httpx.Client(timeout=30, follow_redirects=True) as http:
-            r = http.get("https://www.mygreekdish.com/post-sitemap.xml", headers=HEADERS)
-            r.raise_for_status()
-    except Exception:
-        return []
-    urls = re.findall(r"<loc>(https://www\.mygreekdish\.com/recipe/[^<]+)</loc>", r.text)
-    recipe_urls = [u for u in urls if not _MGD_SKIP.search(u)]
-    _MGD_CACHE.write_text(json.dumps(recipe_urls), encoding="utf-8")
-    return recipe_urls
-
-
-def search_mygreekdish(query: str, max_results: int = 10) -> list[dict]:
-    """Search mygreekdish.com recipe sitemap by keyword matching on URL slugs."""
-    urls = _load_mgd_urls()
-    terms = query.lower().split()
-    results = []
-    for url in urls:
-        slug = url.rstrip("/").split("/")[-1].replace("-", " ")
-        if all(t in slug for t in terms):
-            title = slug.replace(" recipe", "").title()
-            results.append({"title": title, "url": url})
+        seen.add(href)
+        if is_recipe_title(title):
+            results.append({"title": title, "url": href})
             if len(results) >= max_results:
                 break
     return results
 
 
-# ---------------------------------------------------------------------------
-# Feasting at Home (feastingathome.com)
-# ---------------------------------------------------------------------------
+def search_mediterranean_dish(query: str, max_results: int = 10) -> list[dict]:
+    return _wp_search("www.themediterraneandish.com", query, max_results)
+
 
 def search_feastingathome(query: str, max_results: int = 10) -> list[dict]:
-    """Search feastingathome.com for Mediterranean and Middle Eastern recipes."""
-    url = f"https://www.feastingathome.com/?s={query.replace(' ', '+')}"
+    return _wp_search("www.feastingathome.com", query, max_results)
+
+
+def search_mediterranean_living(query: str, max_results: int = 10) -> list[dict]:
+    return _wp_search("www.mediterraneanliving.com", query, max_results)
+
+
+def search_olivetomato(query: str, max_results: int = 10) -> list[dict]:
+    return _wp_search("olivetomato.com", query, max_results)
+
+
+_DOH_CACHE = Path(f"/tmp/dishingouthealth_urls_{os.getuid()}.json")
+_DOH_TTL = 86400  # 24 hours
+
+
+def _load_doh_urls() -> list[str]:
+    """Dishing Out Health post URLs from its post sitemaps (cached a day)."""
+    if _DOH_CACHE.exists() and time_mod.time() - _DOH_CACHE.stat().st_mtime < _DOH_TTL:
+        return json.loads(_DOH_CACHE.read_text(encoding="utf-8"))
+    urls = []
     try:
-        with httpx.Client(timeout=15, follow_redirects=True) as http:
-            resp = http.get(url, headers=HEADERS)
-            resp.raise_for_status()
-    except Exception as e:
-        return [{"error": str(e)}]
+        with httpx.Client(timeout=30, follow_redirects=True) as http:
+            index = http.get("https://www.dishingouthealth.com/sitemap_index.xml", headers=HEADERS).text
+            for sub in re.findall(r"<loc>([^<]*post-sitemap[^<]*)</loc>", index):
+                urls += re.findall(r"<loc>([^<]+)</loc>", http.get(sub, headers=HEADERS).text)
+    except Exception:
+        return []
+    urls = [u for u in urls if not u.endswith(".xml") and not _SKIP_PATH.search(u)]
+    if urls:
+        _DOH_CACHE.write_text(json.dumps(urls), encoding="utf-8")
+    return urls
 
-    soup = BeautifulSoup(resp.text, "html.parser")
+
+def search_dishingouthealth(query: str, max_results: int = 10) -> list[dict]:
+    """Match every query word against Dishing Out Health's URL slugs."""
+    terms = query.lower().split()
     results = []
-    seen_urls = set()
-
-    for article in soup.find_all("article"):
-        link = article.find("a", href=True)
-        title_el = article.find(["h2", "h3", "h4"])
-        if not link or not title_el:
-            continue
-        href = link["href"]
-        if href in seen_urls or "feastingathome.com" not in href:
-            continue
-        if any(p in href for p in ("/category/", "/tag/", "/author/", "/page/")):
-            continue
-        seen_urls.add(href)
-        results.append({"title": title_el.get_text(strip=True), "url": href})
-        if len(results) >= max_results:
-            break
-
+    for url in _load_doh_urls():
+        slug = url.rstrip("/").split("/")[-1].replace("-", " ")
+        title = slug.title()
+        if all(t in slug for t in terms) and is_recipe_title(title):
+            results.append({"title": title, "url": url})
+            if len(results) >= max_results:
+                break
     return results
-
 
 # ---------------------------------------------------------------------------
 # Generic ld+json recipe fetcher
@@ -308,69 +304,50 @@ def _iso_to_human(iso: str) -> str:
     return " ".join(parts)
 
 
+# name -> (search function, label, what the source is good for)
+SOURCES = {
+    "search_mediterranean_living": (search_mediterranean_living, "Mediterranean Living",
+        "mediterraneanliving.com -- Bill Bradley, RD; the whole site is the Mediterranean diet. "
+        "Strong on fish (cod, salmon), chickpeas and bowls. Start here."),
+    "search_olivetomato": (search_olivetomato, "Olive Tomato",
+        "olivetomato.com -- Elena Paravantes, MS, RD; Mediterranean-diet recipes, Greek-leaning. "
+        "Many search hits are diet articles -- fetch only recipe titles."),
+    "search_dishingouthealth": (search_dishingouthealth, "Dishing Out Health",
+        "dishingouthealth.com -- Jamie Vespa, MS, RD; healthy weeknight dinners, bowls and grain salads. "
+        "Matches words in the page address, so use 1-2 plain words (e.g. 'salmon', 'shrimp couscous')."),
+    "search_mediterranean_dish": (search_mediterranean_dish, "The Mediterranean Dish",
+        "themediterraneandish.com -- Suzy Karadsheh; the largest Mediterranean site (Greek, Levantine, "
+        "Turkish, Moroccan, Spanish, Italian). Has rich dishes too -- choose the lighter ones."),
+    "search_feastingathome": (search_feastingathome, "Feasting at Home",
+        "feastingathome.com -- Sylvia Fountaine; vegetable-forward Mediterranean and Middle Eastern, "
+        "good for legume and grain dinners."),
+}
+_DOMAIN_LABELS = {
+    "mediterraneanliving.com": "Mediterranean Living", "olivetomato.com": "Olive Tomato",
+    "dishingouthealth.com": "Dishing Out Health", "themediterraneandish.com": "The Mediterranean Dish",
+    "feastingathome.com": "Feasting at Home", "mygreekdish.com": "My Greek Dish",
+}
+
+
 def _source_label(url: str) -> str:
-    if "themediterraneandish.com" in url:
-        return "The Mediterranean Dish"
-    if "mygreekdish.com" in url:
-        return "My Greek Dish"
-    if "feastingathome.com" in url:
-        return "Feasting at Home"
-    return url
+    return next((label for d, label in _DOMAIN_LABELS.items() if d in url), url)
 
 
 # ---------------------------------------------------------------------------
 # Tool definitions for Claude
 # ---------------------------------------------------------------------------
 
+_SEARCH_SCHEMA = {
+    "type": "object",
+    "properties": {
+        "query": {"type": "string", "description": "Dish name or main ingredient"},
+        "max_results": {"type": "integer", "description": "Max results (default 10)"},
+    },
+    "required": ["query"],
+}
 TOOLS = [
-    {
-        "name": "search_mediterranean_dish",
-        "description": (
-            "Search themediterraneandish.com (Suzy Kazan) for Mediterranean recipes. "
-            "Covers Greek, Lebanese, Turkish, Moroccan, Spanish, and general Mediterranean dishes. "
-            "Use specific dish or ingredient names for best results."
-        ),
-        "input_schema": {
-            "type": "object",
-            "properties": {
-                "query": {"type": "string", "description": "Dish name or main ingredient"},
-                "max_results": {"type": "integer", "description": "Max results (default 10)"},
-            },
-            "required": ["query"],
-        },
-    },
-    {
-        "name": "search_mygreekdish",
-        "description": (
-            "Search mygreekdish.com for authentic Greek recipes by keyword matching on URL slugs. "
-            "Best for specific Greek dishes: lamb kleftiko, spanakopita, pastitsio, moussaka, souvlaki. "
-            "Use specific dish or ingredient names — single words work best."
-        ),
-        "input_schema": {
-            "type": "object",
-            "properties": {
-                "query": {"type": "string", "description": "Dish name or ingredient (e.g. 'lamb', 'chicken lemon', 'chickpea')"},
-                "max_results": {"type": "integer", "description": "Max results (default 10)"},
-            },
-            "required": ["query"],
-        },
-    },
-    {
-        "name": "search_feastingathome",
-        "description": (
-            "Search feastingathome.com for Mediterranean and Middle Eastern recipes. "
-            "Strong on Lebanese, Israeli, Persian, Turkish, and vegetarian Mediterranean dishes. "
-            "Use specific dish or ingredient names."
-        ),
-        "input_schema": {
-            "type": "object",
-            "properties": {
-                "query": {"type": "string", "description": "Dish name or ingredient"},
-                "max_results": {"type": "integer", "description": "Max results (default 10)"},
-            },
-            "required": ["query"],
-        },
-    },
+    *({"name": name, "description": desc, "input_schema": _SEARCH_SCHEMA}
+      for name, (_fn, _label, desc) in SOURCES.items()),
     {
         "name": "fetch_recipe",
         "description": (
@@ -387,25 +364,31 @@ TOOLS = [
     },
 ]
 
-SYSTEM = """You are a Mediterranean recipe finder. Search for recipes and return what you find — you do NOT save anything.
+SYSTEM = f"""You find healthy Mediterranean-diet DINNERS for a family of four (two adults managing cholesterol and blood pressure, two kids who don't like spicy food). Search and fetch; you do NOT save anything.
 
-Available sources:
-- themediterraneandish.com (Suzy Kazan) — use search_mediterranean_dish; broad Mediterranean coverage
-- mygreekdish.com — use search_mygreekdish; Greek-specific (lamb, seafood, lemon dishes, spanakopita, etc.)
-- feastingathome.com — use search_feastingathome; strong on Levantine, Lebanese, Middle Eastern, vegetarian
+Sources (all run by dietitians or Mediterranean specialists):
+{chr(10).join(f"- {name}: {desc}" for name, (_fn, _label, desc) in SOURCES.items())}
+
+Every recipe you fetch must clear this bar:
+{MED_RUBRIC}
+
+What to fetch:
+- Main dishes only. Skip sides, dips, spreads, breads, breakfasts, desserts, drinks, sauces, and any article or round-up page ("15 Easy...", "What You Need to Know", "...Recipes").
+- The collection already has plenty of chicken. Fetch chicken only when the request names it. Most wanted: main-dish salads and bowls built on fish, shrimp, beans or turkey; white fish; turkey; shrimp; legume dinners.
+- Everyday supermarket ingredients. Fish: cod, tilapia, haddock, pollock, flounder, salmon, trout, canned tuna, shrimp. Skip Chilean sea bass, halibut, swordfish, whole fish, octopus and live shellfish, and dishes that need a specialty store.
+- Mild, or heat that's easy to leave out. Weeknight dishes (about an hour or less of active time) preferred.
+- Translate a cuisine into lighter dishes before searching:
+  - Greek → baked fish (psari plaki), shrimp saganaki, gigantes, horiatiki with chickpeas or tuna, chicken souvlaki
+  - Levantine → fattoush with chickpeas or chicken, mujaddara, samke harra (spiced baked fish), lentil soup
+  - Turkish → turkey kofta, mercimek corbasi, imam bayildi
+  - Moroccan → fish tagine, chicken tagine, chermoula fish, harira
+  - Spanish → bacalao a la riojana (cod with peppers), garbanzos with spinach
+  - Italian → acqua pazza, pasta e ceci, white beans and greens
 
 Rules:
 - Only fetch URLs returned by search tools. Never guess or construct URLs.
-- When asked for a specific sub-cuisine, translate to specific dish names before searching:
-  - Greek → souvlaki, kleftiko, pastitsio, moussaka, spanakopita, avgolemono, stifado
-  - Lebanese → kibbeh, kafta, shawarma, fattoush, muujaddara, fatayer
-  - Turkish → kofta, imam bayildi, dolma, mercimek corbasi, menemen
-  - Moroccan → chicken tagine, lamb tagine, chermoula fish, harira
-  - Israeli/Middle Eastern → shakshuka, sabich, Jerusalem-style chicken
-  - Provençal → bouillabaisse, ratatouille, daube, salade niçoise
-- Aim for 3-5 valid recipes with full ingredients and instructions per request.
+- Aim for 3-5 valid recipes with full ingredients and instructions per request; try another source or query if a search comes back thin.
 - Skip pages that return errors or have no ingredients/instructions.
-- When extracting ingredients, mark optional items, garnishes, or "for serving" additions with an "(optional)" prefix — e.g. "(optional) fresh parsley for garnish".
 - At the end, write a brief plain-text summary of what you found."""
 
 _CACHED_SYSTEM = [{"type": "text", "text": SYSTEM, "cache_control": {"type": "ephemeral"}}]
@@ -447,19 +430,10 @@ def run_agent(user_request: str) -> list[dict]:
 
             name, inp = block.name, block.input
 
-            if name == "search_mediterranean_dish":
-                print(f"  [Mediterranean Dish] Searching: {inp['query']!r}")
-                result = search_mediterranean_dish(inp["query"], inp.get("max_results", 10))
-                print(f"  Found {len(result)} result(s)")
-
-            elif name == "search_mygreekdish":
-                print(f"  [My Greek Dish] Searching: {inp['query']!r}")
-                result = search_mygreekdish(inp["query"], inp.get("max_results", 10))
-                print(f"  Found {len(result)} result(s)")
-
-            elif name == "search_feastingathome":
-                print(f"  [Feasting at Home] Searching: {inp['query']!r}")
-                result = search_feastingathome(inp["query"], inp.get("max_results", 10))
+            if name in SOURCES:
+                fn, label, _desc = SOURCES[name]
+                print(f"  [{label}] Searching: {inp['query']!r}")
+                result = fn(inp["query"], inp.get("max_results", 10))
                 print(f"  Found {len(result)} result(s)")
 
             elif name == "fetch_recipe":

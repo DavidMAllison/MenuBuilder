@@ -189,23 +189,28 @@ QUERY_POOLS = {
         "involtini di carne",
         "caponata siciliana",     # vegetarian
     ],
+    # Healthy-pool build-up (Dec 2026): aimed at the gaps -- main-dish salads
+    # and bowls on fish/shrimp/beans/turkey, everyday white fish, turkey,
+    # legumes. The agent's prompt carries MED_RUBRIC and the cost rules.
     "mediterranean": [
-        "Greek lemon chicken",
-        "lamb kleftiko",
-        "moussaka",
-        "chicken tagine",
-        "shakshuka",
-        "kibbeh",
-        "kafta",
-        "Turkish kofta",
-        "spanakopita",
-        "baba ganoush",           # vegetarian
-        "Persian herb frittata",  # vegetarian
-        "muujaddara",             # vegetarian
-        "chermoula fish",
-        "pastitsio",
         "Greek baked fish",
-        "Lebanese chicken rice",
+        "cod with tomatoes",
+        "tilapia",
+        "white fish sheet pan dinner",
+        "shrimp saganaki",
+        "shrimp salad",
+        "tuna and white bean salad",
+        "salmon salad",
+        "turkey kofta",
+        "turkey meatballs",
+        "lentil salad",
+        "chickpea salad dinner",
+        "grain bowl",
+        "fattoush",
+        "Moroccan fish tagine",
+        "mujaddara",
+        "chicken souvlaki",
+        "white beans and greens",
     ],
     "sites": [
         # Beef
