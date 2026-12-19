@@ -16,7 +16,7 @@ A personal meal planning system built around real family constraints — health 
   - **Asian** — Just One Cookbook (Japanese), Maangchi (Korean), Hot Thai Kitchen (Thai), Viet World Kitchen (Vietnamese), Woks of Life (Chinese)
   - **Indian** — Indian Healthy Recipes, Hebbars Kitchen, Chetna Makan, Kannamma Cooks (South Indian/Tamil), Ranveer Brar, Archana's Kitchen
   - **Italian** — Giallo Zafferano, Cucchiaio d'Argento, Memorie di Angelina (Frank Fariello)
-  - **Mediterranean** — The Mediterranean Dish (Suzy Kazan), My Greek Dish, Feasting at Home
+  - **Mediterranean** — healthy Mediterranean-diet dinners (prompt carries `MED_RUBRIC`, everyday fish, mild): Mediterranean Living (Bill Bradley, RD), Olive Tomato (Elena Paravantes, MS, RD), Dishing Out Health (Jamie Vespa, MS, RD), The Mediterranean Dish, Feasting at Home. Sonnet 5.5; only recipes the model keeps (`keep_recipe`) are queued
   - **Sites** — Serious Eats (Playwright-based to bypass Cloudflare)
   - **ATK** (`atk_agent.py`) — America's Test Kitchen via saved favorites collections. Playwright for paywall auth, httpx + cookies for fetches. Pulls "Try Out", "Sunday Dinner", "Dinners" collections; falls back to top-rated. Accessible as `sync_atk_recipes` MCP tool or `python3 atk_agent.py`.
 - **Sunday auto-generation**: launchd cron fires at 9 AM every Sunday, kicks off a guided SMS workflow — collects last-week feedback, schedule changes, and cuisine preferences before proposing candidates
@@ -59,7 +59,7 @@ asian_agent.py                # Asian recipe sources (JOC, Maangchi, Hot Thai Ki
 indian_agent.py               # Indian recipe sources (Indian Healthy Recipes, Hebbars Kitchen, Chetna Makan, Kannamma Cooks)
 chef_agent.py                 # Chef recipe sources (Alton Brown, Smitten Kitchen, Chetna Makan, Kenji López-Alt)
 italian_agent.py              # Italian recipe sources (Giallo Zafferano, Cucchiaio, Memorie di Angelina)
-mediterranean_agent.py        # Mediterranean recipe sources (Mediterranean Dish, My Greek Dish, Feasting at Home)
+mediterranean_agent.py        # Healthy Mediterranean-diet agent: 5 dietitian/Med-specialist sources, honest httpx User-Agent, round-up titles skipped, keep_recipe tool
 sites_agent.py                # Cross-cuisine sites (Serious Eats) via Playwright
 yt_utils.py                   # Shared YouTube helpers — fetch_transcript(), enrich_recipe_from_transcript(); used by chef_agent and mexican_agent
 recipe_source_patterns.md     # Decision tree for adding new recipe sources — five patterns (website, website+video, YT-description, YT-transcript, paywalled) with extraction technique and routing rules
