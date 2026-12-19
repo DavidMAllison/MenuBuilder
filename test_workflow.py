@@ -139,7 +139,7 @@ def check_selection_variety():
         new = i % 2 == 0
         c = {"name": f"Zz Recipe {i}", "cuisine": f"C{i}", "health": "Heart-Healthy",
              "minutes": 30, "is_quick": True, "meal_type": "Weeknight", "protein": f"p{i}",
-             "times_cooked": 0 if new else 3, "age_weeks": 999 if new else 10}
+             "times_cooked": 0 if new else 3, "age_weeks": 999 if new else 10, "med_inspired": True}
         c["score"] = srv.cs.candidate_score(c)
         cand.append(c)
     picks = []
@@ -191,10 +191,69 @@ def check_planner_real_data(weeks=60):
         check(f"planner real data [{label}]: no recipe on cooldown/recently cooked",
               not cooled, ", ".join(sorted(cooled)[:5]))
         check(f"planner real data [{label}]: max 2 per cuisine family", crowded == 0, f"{crowded}/{weeks} weeks")
-        check(f"planner real data [{label}]: no recipe in over a third of weeks",
-              top_n <= weeks // 3, f"{top!r} in {top_n}/{weeks} weeks")
+        # Dec 19 2026: relaxed from 1/3 to 2/5 while the healthy pool is thin on
+        # fish/turkey/beef (the protein brake keeps reaching for those few; the
+        # 3-week cooldown caps real repeats at ~1 in 4). Restore to weeks // 3
+        # once the collection is built up -- backlog "Healthy pool: build up".
+        check(f"planner real data [{label}]: no recipe in over two fifths of weeks",
+              top_n <= weeks * 2 // 5, f"{top!r} in {top_n}/{weeks} weeks")
         check(f"planner real data [{label}]: variety close to no direction",
               len(counts) >= 0.75 * base, f"{len(counts)} distinct vs {base} with no direction")
+
+
+def check_med_week(weeks=150):
+    """Mediterranean-inspired week (Dec 19 2026): at most one cheat night, a
+    salad night, protein labels read through the swaps."""
+    import random as _random
+    from unittest import mock
+    # Synthetic: cheat dishes score best, yet only one gets in; when only cheat
+    # dishes are left the week still fills (last-resort relax).
+    def cand(i, med, salad=False):
+        c = {"name": f"Zm {i}", "cuisine": f"C{i}", "health": "Heart-Healthy", "minutes": 30,
+             "is_quick": True, "meal_type": "Weeknight", "protein": f"p{i}", "times_cooked": 1,
+             "med_inspired": med, "is_salad": salad}
+        c["score"] = -50.0 if not med else 0.0
+        return c
+    pool = [cand(i, i >= 20, salad=(i == 30)) for i in range(60)]
+    meta = {c["name"]: {"med_inspired": c["med_inspired"], "is_salad": c["is_salad"]} for c in pool}
+    worst, salads = 0, 0
+    with mock.patch.object(srv, "_load_menu_queue", return_value=[]), \
+         mock.patch.object(srv, "_load_metadata", return_value=meta):
+        for _ in range(40):
+            sel, _q = srv._select_meals(pool, [], None)
+            names = srv._planned(sel)
+            worst = max(worst, sum(1 for n in names if not meta[n]["med_inspired"]))
+            salads += "Zm 30" in names
+        only_cheat = [cand(i, False) for i in range(10)]
+        sel, _q = srv._select_meals(only_cheat, [], None)
+    check("med week: one cheat night at most, even when cheats score best", worst <= 1, f"max {worst}")
+    check("med week: the salad night is filled when a salad is eligible", salads == 40, f"{salads}/40")
+    check("med week: an all-cheat pool still fills the week", len(srv._planned(sel)) == 7, str(sel))
+
+    # Real collection
+    recipes = srv._load_metadata()
+    state = _random.getstate()
+    _random.seed(20261219)
+    over, no_salad = 0, 0
+    try:
+        with mock.patch.object(srv, "_load_menu_queue", return_value=[]):
+            for _ in range(weeks):
+                names = srv._planned(srv._select_meals(srv._load_candidates(), ["wed", "thu"], None)[0])
+                over += sum(1 for n in names if recipes[n].get("med_inspired") is not True) > 1
+                no_salad += not any(recipes[n].get("is_salad") for n in names)
+    finally:
+        _random.setstate(state)
+    check("med week (real data): never more than one cheat night", over == 0, f"{over}/{weeks} weeks")
+    check("med week (real data): every week has a salad night", no_salad == 0, f"{no_salad}/{weeks} weeks")
+
+    sopa = {"ingredients_raw": ["1 pound ground beef", "6 cups chicken broth"],
+            "healthy_swaps": [{"swap": "Turkey", "replace": "ground beef",
+                               "with": {"name": "lean ground turkey", "quantity": "1", "unit": "pound"}}]}
+    check("protein label reads the swapped ingredients", srv.cs.recipe_protein("Zz Sopa", sopa) == "Turkey",
+          srv.cs.recipe_protein("Zz Sopa", sopa))
+    check("side dishes never enter the dinner pool",
+          not srv.cs.load_candidates({"Zz Side": {"status": "active", "side_dish": True, "ingredients_raw": ["x"]}},
+                                     adult_names=set(), garden_herbs=[], inventory_items=[])[0])
 
 
 def check_protein_labels():
@@ -291,7 +350,7 @@ def check_direction_keeps_filters():
     check("direction: a real cuisine still matches", srv._direction_matches_cuisine("Mexican", "something mexican"))
     cand = [{"name": f"Zz Recipe {i}", "cuisine": "" if i < 5 else f"C{i}", "health": "Heart-Healthy",
              "minutes": 30, "is_quick": True, "meal_type": "Weeknight", "protein": f"p{i}",
-             "times_cooked": 1, "score": 0.0} for i in range(60)]
+             "times_cooked": 1, "score": 0.0, "med_inspired": True} for i in range(60)]
     cooled = {"Zz Cooled Untried": {"status": "active", "times_cooked": 0, "meal_type": "Weeknight",
                                     "health": "Heart-Healthy", "time": "30 minutes",
                                     "last_declined_date": date.today().isoformat()}}
@@ -1032,6 +1091,8 @@ def check_healthy_swaps():
             {"title": "Zzz Ribs", "url": "https://x/ribs", "ingredients": ["2 racks ribs"]},
             {"title": "Zzz Done", "url": "https://x/done", "ingredients": ["x"], "health": "Moderate",
              "med_inspired": False},
+            {"title": "Zzz Side Salad", "url": "https://x/side", "ingredients": ["x"], "health": "Heart-Healthy",
+             "med_inspired": True, "side_dish": True},
         ]))
         seen = []
         def fake_batch(recipes):
@@ -1057,7 +1118,29 @@ def check_healthy_swaps():
             healthy = [r["title"] for r in pick_partner_batch.gather_candidates()]
             everything = [r["title"] for r in pick_partner_batch.gather_candidates(healthy_only=False)]
         check("batch/email: only healthy candidates offered", healthy == ["Zzz Fish"], healthy)
-        check("batch/email: healthy_only=False still sees all", len(everything) == 3, everything)
+        check("batch/email: healthy_only=False still sees all", len(everything) == 4, everything)
+        check("add: stored side_dish carried to the entry",
+              hs.diet_fields("Zzz Side Salad", hs.stored_diet(rows[3])).get("side_dish") is True)
+
+    # Protein-only dinners get a side salad: prep guide, Keanu, shopping list
+    side = {"needs_veg_side": True, "ingredients": [{"name": "salmon fillet", "quantity": "1", "unit": "lb",
+                                                     "category": "Proteins"}]}
+    check("veg side: listed with the swaps (prep guide, Keanu)", hs.VEG_SIDE_LINE in hs.swap_lines(side))
+    from plan_utils import build_shopping_csv
+    csv_text = build_shopping_csv({"Mon": "Zz Salmon"}, date(2026, 12, 20), {"Zz Salmon": side})
+    check("veg side: salad greens on the shopping list", "salad greens" in csv_text.lower(), csv_text)
+    meta = srv._load_metadata()
+    swapped = next(n for n, r in meta.items() if r.get("healthy_swaps") and r.get("status") == "active")
+    notes = srv.get_recipe_notes(swapped)
+    check("Keanu: get_recipe_notes returns the swaps", notes.get("healthy_swaps") == hs.swap_lines(meta[swapped]),
+          str(notes))
+    import meal_costing
+    lean = {"ingredients": [{"name": "ground beef", "quantity": "1", "unit": "lb"}],
+            "healthy_swaps": [{"swap": "t", "replace": "ground beef",
+                               "with": {"name": "ground turkey", "quantity": "1", "unit": "lb"}}]}
+    with mock.patch.object(meal_costing, "_match_override", side_effect=lambda n: 1.0 if "turkey" in n else None):
+        cost = meal_costing.estimate_recipe_cost(lean, {})
+    check("costing: prices the swapped ingredient", cost["cost_ingredients_matched"] == 1, str(cost))
 
 
 def check_cuisine_list():
@@ -1505,6 +1588,7 @@ def run(week_start_str: str, keep: bool) -> int:
     check_protein_labels()
     check_swap_reason_groups()
     check_protein_balance()
+    check_med_week()
     check_current_plan_file()
     check_needs_review_excluded()
     check_eating_out_reconcile()
@@ -1576,6 +1660,26 @@ def run(week_start_str: str, keep: bool) -> int:
             if not name or recipes.get(name, {}).get("times_cooked", 0) > 0:
                 cooked.append(name or str(r))
         check("swap_meal('prefer ideas') only returns untried recipes", not cooked, str(cooked))
+
+        # One cheat night: with a cheat on another night, a plain swap stays
+        # healthy; "something fun" asks for the cheat (Dec 19 2026)
+        act = srv._load_activity()
+        saved = dict(act["selected_meals"])
+        other = next(d for d in act["selected_meals"] if d != swap_day and d not in ("Sat", "Sun"))
+        cheat = next(c["name"] for c in srv._load_candidates()
+                     if not c["med_inspired"] and c["name"] not in srv._planned(saved))
+        act["selected_meals"][other] = cheat
+        srv._save_activity(act)
+        try:
+            got = [srv.swap_meal(day=swap_day, reason="swap it").get("new_recipe", "") for _ in range(6)]
+            check("swap: a second cheat night isn't handed back",
+                  all(recipes.get(n, {}).get("med_inspired") is True for n in got), str(got))
+            fun = srv.swap_meal(day=swap_day, reason="something fun").get("new_recipe", "")
+            check("swap: 'something fun' can pick the cheat", recipes.get(fun, {}).get("med_inspired") is not True, fun)
+        finally:
+            act = srv._load_activity()
+            act["selected_meals"] = saved
+            srv._save_activity(act)
 
     # 5. finalize_plan
     result = srv.finalize_plan()

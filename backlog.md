@@ -2,17 +2,14 @@
 
 ## Planned Features
 
+### Healthy pool: build up fish, turkey and beef dinners
+**Status**: Open (Dec 19 2026) -- after the agent tweaks. Healthy weeknight pool: 106 chicken, 22 pork, 17 vegetarian, 9 shrimp, 6 salmon, 3 turkey, 2 other fish, 1 beef. The repeat-protein brake keeps reaching for the thin groups (Sopa de Albondigas in ~1 of 4-5 simulated weeks). ~12 healthy fish dinners are waiting in agent results. Only 13 main-dish salads (salad night repeats each roughly every 3 months). When built up, restore `check_planner_real_data`'s threshold to `weeks // 3`.
+
 ### Weekly picks: 6 Mediterranean-inspired nights + 1 cheat, salads
-**Status**: NEXT (tags shipped Dec 19 2026). Use `med_inspired` in candidate selection: 6 of 7 nights tagged, 1 cheat; a salad-night target via `is_salad`; pair protein-only tagged recipes (~25, e.g. Bi-Level Salmon) with a vegetable side.
+**Status**: COMPLETE Dec 19 2026 (see release notes).
 
 ### Healthy swaps follow-ups
-**Status**: Open (Dec 19 2026).
-- Inventory deduction on "I cooked X" still removes the original ingredients, not the swapped ones
-- `compute_meal_costs.py` prices the original ingredients (moot until receipt coverage clears 50%)
-- Weekly email/partner batch can offer side salads with no protein (e.g. Ultimate Caesar Salad, Edamame Salad) -- tagged healthy but not a dinner on their own; consider requiring a protein or `is_salad` main-dish check for candidates
-- `_resolve_recipe_url` new-recipe path in `mcp/menu_server.py` (~line 1814) adds entries with `health: ""` and no diet classification -- pre-existing gap, now also skips `med_inspired`
-- `get_recipe_notes` (Keanu) doesn't return swaps yet; the recipe page and prep guide do
-
+**Status**: COMPLETE Dec 19 2026 -- deduction, costing, Keanu notes, side dishes done; `_ensure_url_in_library` removed (dead code).
 
 ### Perishable Herb/Produce Pairing
 **Status**: COMPLETE Jun 15 2026.

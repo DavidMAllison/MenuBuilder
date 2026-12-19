@@ -2,6 +2,15 @@
 
 ## Dec 2026
 
+### Mediterranean week: one cheat night, salad night, side salads (Dec 19 2026)
+- Planner (`_select_meals`): every night `med_inspired` except at most one cheat night (`_CHEAT_NIGHTS_PER_WEEK`); queued and named dishes still go in and use it up; the last-resort fill relaxes the cuisine cap before the cheat limit. One main-dish salad night a week (`is_salad`), placed like the vegetarian night. 300 simulated weeks: never 2+ cheat nights, a salad night every week
+- Swaps: with a cheat already on another night, an auto-picked replacement is Mediterranean-inspired; "cheat"/"treat"/"something fun" asks for one; a named dish wins either way
+- Side salad for 55 protein-only dinners (`needs_veg_side`, set in-session): "salad greens" on the shopping list, "Serve with a side salad" in the prep guide, Keanu's notes and the day's reminder
+- Swaps carried through: inventory deduction removes the swapped protein, meal costing prices the swapped ingredients, protein labels read the swapped lines (Sopa de Albondigas is Turkey), `get_recipe_notes` returns `healthy_swaps`
+- `side_dish` from the same classification call (no extra spend): sides never enter the dinner pool, email or partner batch; 25 waiting sides flagged in-session (healthy email/batch pool 109 -> 84)
+- Removed `_ensure_url_in_library` (no callers; it added unclassified recipes)
+- Known: healthy pool thin on fish/turkey/beef; planner variety test relaxed to 2/5 of weeks until the collection is built up (backlog)
+
 ### Healthy by default: menu site, weekly email, partner batch (Dec 19 2026)
 - Menu site: new "Diet" filter (Healthy / All), on by default and reset to Healthy when switching views; hides dinners not tagged `med_inspired`. Not applied to a batch view or semantic search results
 - Weekly email and the partner's SMS batch draw only from `med_inspired` agent candidates (`gather_candidates(healthy_only=True)`); a thin week sends fewer picks rather than padding with unhealthy ones

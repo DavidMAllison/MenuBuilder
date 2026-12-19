@@ -74,8 +74,17 @@ def apply_swaps(ingredients: list, swaps: Optional[list], raw: bool = False) -> 
     return out
 
 
+# Protein-only dinners (needs_veg_side, set by hand Dec 19 2026) get a green
+# side salad: on the shopping list, in the prep guide and the day's reminder.
+VEG_SIDE_LINE = "Serve with a side salad (greens, olive oil and lemon)"
+VEG_SIDE_ITEM = {"name": "salad greens", "quantity": "1", "unit": "bag", "category": "Produce"}
+
+
 def swap_lines(recipe: dict) -> list:
-    return [s["swap"] for s in recipe.get("healthy_swaps") or [] if s.get("swap")]
+    lines = [s["swap"] for s in recipe.get("healthy_swaps") or [] if s.get("swap")]
+    if recipe.get("needs_veg_side"):
+        lines.append(VEG_SIDE_LINE)
+    return lines
 
 
 def annotate_prep(steps: list, swaps: Optional[list]) -> list:
@@ -143,6 +152,8 @@ healthy_swaps: [] if the recipe qualifies as written or does not qualify at all.
     "replace": "<short phrase copied exactly from the ONE ingredient line it changes, or null for a technique-only change>",
     "with": {{"name": "plain greek yogurt", "quantity": "0.5", "unit": "cup"}} or null to drop the ingredient}}
 
+side_dish: true only if this is a side, starter or dip that is not a dinner on its own (a green salad with no protein, a vegetable side, a dip). Main-dish salads, soups, stews and bean dishes are false.
+
 Recipe: {title}
 Ingredients:
 {ingredients}
@@ -150,7 +161,7 @@ Instructions (start):
 {instructions}
 
 Reply format:
-{{"health": "...", "med_inspired": true, "healthy_swaps": []}}"""
+{{"health": "...", "med_inspired": true, "healthy_swaps": [], "side_dish": false}}"""
 
 
 def classify_diet(title: str, ingredients: list, instructions: Optional[list] = None,
@@ -184,7 +195,8 @@ def classify_diet(title: str, ingredients: list, instructions: Optional[list] = 
         health = "Moderate"
     med = bool(data.get("med_inspired"))
     swaps = validate_swaps(data.get("healthy_swaps") or [], lines) if med else []
-    return {"health": health, "med_inspired": med, "healthy_swaps": swaps}
+    return {"health": health, "med_inspired": med, "healthy_swaps": swaps,
+            "side_dish": bool(data.get("side_dish"))}
 
 
 def diet_fields(title: str, diet: Optional[dict]) -> dict:
@@ -194,6 +206,8 @@ def diet_fields(title: str, diet: Optional[dict]) -> dict:
         out["med_inspired"] = diet["med_inspired"]
         if diet["healthy_swaps"]:
             out["healthy_swaps"] = diet["healthy_swaps"]
+        if diet.get("side_dish"):
+            out["side_dish"] = True
     return out
 
 
@@ -210,11 +224,13 @@ med_inspired: true or false.
 healthy_swaps: [] if the recipe qualifies as written or does not qualify at all. Otherwise the swaps that make it qualify, each
   {{"swap": "...", "replace": "<short phrase copied exactly from the ONE ingredient line it changes, or null>", "with": {{"name": "...", "quantity": "...", "unit": "..."}} or null}}
 
+side_dish: true only if this is a side, starter or dip that is not a dinner on its own (a green salad with no protein, a vegetable side, a dip). Main-dish salads, soups, stews and bean dishes are false.
+
 Recipes:
 {recipes}
 
 Reply format:
-[{{"id": 1, "health": "...", "med_inspired": true, "healthy_swaps": []}}, ...]"""
+[{{"id": 1, "health": "...", "med_inspired": true, "healthy_swaps": [], "side_dish": false}}, ...]"""
 
 BATCH_SIZE = 10
 
@@ -256,6 +272,7 @@ def classify_diet_batch(recipes: list, client=None) -> dict:
                 "health": health if health in ("Heart-Healthy", "Moderate", "Indulgent") else "Moderate",
                 "med_inspired": med,
                 "healthy_swaps": validate_swaps(item.get("healthy_swaps") or [], lines[n]) if med else [],
+                "side_dish": bool(item.get("side_dish")),
             }
     return out
 
@@ -266,7 +283,7 @@ def stored_diet(entry: dict) -> Optional[dict]:
     if not isinstance(entry.get("med_inspired"), bool) or not entry.get("health"):
         return None
     return {"health": entry["health"], "med_inspired": entry["med_inspired"],
-            "healthy_swaps": entry.get("healthy_swaps") or []}
+            "healthy_swaps": entry.get("healthy_swaps") or [], "side_dish": bool(entry.get("side_dish"))}
 
 
 def tag_agent_results(results_dir, classify=classify_diet_batch) -> int:
@@ -294,6 +311,8 @@ def tag_agent_results(results_dir, classify=classify_diet_batch) -> int:
             r.update(health=d["health"], med_inspired=d["med_inspired"])
             if d["healthy_swaps"]:
                 r["healthy_swaps"] = d["healthy_swaps"]
+            if d.get("side_dish"):
+                r["side_dish"] = True
             changed.add(f)
     for f in changed:
         f.write_text(json.dumps(loaded[f], indent=2, ensure_ascii=False), encoding="utf-8")

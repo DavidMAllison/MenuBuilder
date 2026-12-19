@@ -20,6 +20,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).parent / "mcp"))
 from menu_server import _canonical_ing  # noqa: E402
+from healthy_swaps import apply_swaps  # noqa: E402
 
 COVERAGE_THRESHOLD_PCT = 50.0
 
@@ -212,7 +213,8 @@ def _match_override(name: str):
 
 
 def estimate_recipe_cost(recipe: dict, price_history: dict) -> dict:
-    ingredients = recipe.get("ingredients") or []
+    # Price what gets bought: healthy swaps are always on (healthy_swaps.py)
+    ingredients = apply_swaps(recipe.get("ingredients") or [], recipe.get("healthy_swaps"))
     total = len(ingredients)
     matched = 0
     cost_total = 0.0

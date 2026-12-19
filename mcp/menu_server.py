@@ -52,7 +52,7 @@ from candidate_scoring import (
 )
 from github_sync import request_publish
 from gui_launch import request_gui_launch
-from healthy_swaps import annotate_prep, classify_diet, diet_fields, swap_lines
+from healthy_swaps import annotate_prep, apply_swaps, classify_diet, diet_fields, swap_lines
 from intake_checks import condiment_links, day_before_note, is_quick_blocked, run_intake_checks
 from recipe_fetch import HEADERS as _FETCH_HEADERS
 from recipe_fetch import fetch_recipe as _fetch_recipe_data
@@ -1278,6 +1278,10 @@ def _resolve_named_dishes(direction_text: str, candidates: list) -> Optional[lis
     return _match_named_dishes(direction_text, names, best_per_dish=True)
 
 
+_CHEAT_NIGHTS_PER_WEEK = 1  # nights not tagged med_inspired (Dec 19 2026)
+_CHEAT_REASON_WORDS = ("cheat", "treat", "something fun", "indulg", "splurge", "comfort food")
+
+
 def _select_meals(
     candidates: list,
     quick_days: list,
@@ -1309,6 +1313,9 @@ def _select_meals(
         selected.setdefault(day, name)
     cuisine_family_counts: dict = {}
     indulgent_count = 0
+    # Mediterranean-inspired week (Dec 19 2026): every night tagged med_inspired
+    # except one cheat night. Queued/named dishes still go in but use it up.
+    cheat_count = 0
 
     # Queue-priority placement — recipes explicitly queued via the Recipe Review
     # UI (the partner's "prioritize for next week" flow) get first claim on an open
@@ -1329,7 +1336,7 @@ def _select_meals(
     queue_placed_names: list = []
 
     def _try_place_queue_entry(entry: dict, candidate_days: list) -> None:
-        nonlocal indulgent_count
+        nonlocal indulgent_count, cheat_count
         q_title = entry.get("title", "")
         if not q_title:
             return
@@ -1353,6 +1360,8 @@ def _select_meals(
             cuisine_family_counts[fam] = cuisine_family_counts.get(fam, 0) + 1
             if meta.get("health") == "Indulgent":
                 indulgent_count += 1
+            if meta.get("med_inspired") is not True:
+                cheat_count += 1
             return
         # No valid day among candidates -- entry stays in the queue, unplaced this week.
 
@@ -1393,6 +1402,8 @@ def _select_meals(
         cuisine_family_counts[fam] = cuisine_family_counts.get(fam, 0) + 1
         if meta.get("health") == "Indulgent":
             indulgent_count += 1
+        if meta.get("med_inspired") is not True:
+            cheat_count += 1
 
     direction_lower = (cuisine_direction or "").lower()
     if direction_lower == "what we've got":
@@ -1403,8 +1414,8 @@ def _select_meals(
         return 0 if direction_lower and _direction_matches_cuisine(c.get("cuisine", ""), direction_lower) else 1
 
     def _pick(days_subset, require_quick=False, require_weekend=False, require_new=False,
-              require_veg=False):
-        nonlocal indulgent_count
+              require_veg=False, require_salad=False):
+        nonlocal indulgent_count, cheat_count
         for day in days_subset:
             if day in selected:
                 continue
@@ -1421,6 +1432,8 @@ def _select_meals(
                     continue
                 if require_veg and c.get("protein") != "Vegetarian":
                     continue
+                if require_salad and not c.get("is_salad"):
+                    continue
                 meal_type_norm = str(c.get("meal_type", "")).strip().lower()
                 if require_weekend and meal_type_norm != "weekend":
                     continue
@@ -1429,6 +1442,9 @@ def _select_meals(
                     continue
                 # Cap Indulgent at 1 per week
                 if c.get("health") == "Indulgent" and indulgent_count >= 1:
+                    continue
+                # One cheat (not Mediterranean-inspired) night a week
+                if not c.get("med_inspired") and cheat_count >= _CHEAT_NIGHTS_PER_WEEK:
                     continue
                 # Cuisine family cap: default 2/week, overridden when the
                 # direction explicitly quantifies a family ("three Mexican")
@@ -1455,6 +1471,8 @@ def _select_meals(
             cuisine_family_counts[fam] = cuisine_family_counts.get(fam, 0) + 1
             if c.get("health") == "Indulgent":
                 indulgent_count += 1
+            if not c.get("med_inspired"):
+                cheat_count += 1
 
     _pick(["Sat", "Sun"], require_weekend=True)
     quick_abbrevs = [a for a in DAYS_ORDER if a.lower() in quick_set or a[:3].lower() in quick_set]
@@ -1469,6 +1487,17 @@ def _select_meals(
         open_days.sort(key=lambda d: d in ("Sat", "Sun"))
         for day in open_days:
             _pick([day], require_veg=True, require_quick=day in quick_abbrevs)
+            if day in selected:
+                break
+
+    # One main-dish salad night a week (Dec 19 2026, "more salads"), on a
+    # weeknight when one is open; skipped when no salad is eligible.
+    if not any(recipes.get(n, {}).get("is_salad") for n in _planned(selected)):
+        open_days = [d for d in DAYS_ORDER if d not in selected]
+        random.shuffle(open_days)
+        open_days.sort(key=lambda d: d in ("Sat", "Sun"))
+        for day in open_days:
+            _pick([day], require_salad=True, require_quick=day in quick_abbrevs)
             if day in selected:
                 break
 
@@ -1495,7 +1524,8 @@ def _select_meals(
             continue
         is_weekend_day = day in ("Sat", "Sun")
         chosen = None
-        for relax_cuisine in (False, True):
+        # Relax the cuisine cap first; the cheat limit only as a last resort
+        for relax_cuisine, relax_cheat in ((False, False), (True, False), (True, True)):
             if chosen:
                 break
             for c in pool:
@@ -1503,6 +1533,8 @@ def _select_meals(
                     continue
                 meal_type_norm = str(c.get("meal_type", "")).strip().lower()
                 if not is_weekend_day and meal_type_norm == "weekend":
+                    continue
+                if not relax_cheat and not c.get("med_inspired") and cheat_count >= _CHEAT_NIGHTS_PER_WEEK:
                     continue
                 if not relax_cuisine:
                     fam = _CUISINE_FAMILY_MAP.get(c.get("cuisine", ""), c.get("cuisine", ""))
@@ -1517,6 +1549,8 @@ def _select_meals(
             cuisine_family_counts[fam] = cuisine_family_counts.get(fam, 0) + 1
             if chosen.get("health") == "Indulgent":
                 indulgent_count += 1
+            if not chosen.get("med_inspired"):
+                cheat_count += 1
 
     return selected, queue_placed_names
 
@@ -1780,61 +1814,6 @@ def _match_named_dishes(
 # Recipe URL helpers
 # ---------------------------------------------------------------------------
 
-def _ensure_url_in_library(url: str) -> Optional[str]:
-    """
-    Given a URL from the partner's message, ensure the recipe is in the library.
-    - If a recipe already has this source_url, returns its name.
-    - If not, fetches recipe data and adds it as a new active entry.
-    - Returns the recipe name, or None if the URL couldn't be fetched.
-    """
-    url = url.rstrip(".,)")
-    recipes = _load_metadata()
-
-    # Check if already in library by source_url
-    for name, meta in recipes.items():
-        if isinstance(meta, dict) and meta.get("source_url", "").rstrip("/") == url.rstrip("/"):
-            return name
-
-    # Try to fetch
-    recipe_data = _fetch_recipe_data(url)
-    if not recipe_data or not recipe_data.get("title"):
-        return None
-
-    title = recipe_data["title"]
-    source = url.split("/")[2]  # domain as source name
-
-    existing_key = _find_recipe_key(title, recipes)
-    if existing_key:
-        recipes[existing_key]["source_url"] = url
-        _save_metadata(recipes)
-        return existing_key
-
-    # New recipe — write .md and add to metadata
-    RECIPES_DIR.mkdir(exist_ok=True)
-    md_path = _write_recipe_md(title, recipe_data, url, source)
-    recipes[title] = {
-        "title": title,
-        "filename": md_path.name,
-        "source": source,
-        "source_url": url,
-        "cuisine": recipe_data.get("cuisine", ""),
-        "meal_type": "",
-        "health": "",
-        "times_cooked": 0,
-        "time": recipe_data.get("time", ""),
-        "servings": str(recipe_data.get("servings", "")),
-        "status": "active",
-        "cooking_method": "",
-        "last_cooked_date": None,
-        "ingredients": [],
-        "ingredients_raw": recipe_data.get("ingredients", []),
-        "instructions": recipe_data.get("instructions", []),
-        "needs_review": True,
-    }
-    _save_metadata(recipes)
-    return title
-
-
 def _recipe_url(recipe_name: str, metadata_entry: dict) -> str:
     """Return the best URL for a recipe — GitHub Pages if .md exists, else Dropbox."""
     filename = metadata_entry.get("filename", "")
@@ -2046,6 +2025,7 @@ def _build_plan_json(selected: dict, week_start: date, schedule_notes: list) -> 
                 "health": meta.get("health", "Moderate"),
                 "time": meta.get("time", "?"),
                 "url": _recipe_url(canonical, meta),
+                "side_salad": bool(meta.get("needs_veg_side")),
             })
 
         combined_title = " + ".join(r["title"] for r in per_recipe)
@@ -2056,6 +2036,7 @@ def _build_plan_json(selected: dict, week_start: date, schedule_notes: list) -> 
             "day": day, "date": date_iso, "title": combined_title,
             "health": combined_health, "time": combined_time,
             "url": urls[0] if urls else "", "urls": urls, "reminder": "",
+            **({"side_salad": True} if any(r["side_salad"] for r in per_recipe) else {}),
             **({"paired_recipes": per_recipe} if len(per_recipe) > 1 else {}),
         })
 
@@ -2070,6 +2051,7 @@ def _build_plan_json(selected: dict, week_start: date, schedule_notes: list) -> 
     schedule_context = "\n".join(schedule_notes) if schedule_notes else "No special schedule notes."
     meal_lines = "\n".join(
         f"{m['day']} {m['date']}: {m['title']} ({m['health']}, {m['time']})"
+        + (" -- serve with a side salad" if m.get("side_salad") else "")
         for m in meals_info
         if m["health"]  # skip eating-out/placeholder days
     )
@@ -2086,6 +2068,7 @@ def _build_plan_json(selected: dict, week_start: date, schedule_notes: list) -> 
         "- Include suggested start times for weeknight meals over 30 min\n"
         "- Note schedule constraints from the schedule notes\n"
         "- Note special prep (marinating, chilling, slow cooker setup)\n"
+        "- If a meal says to serve with a side salad, say so in that day's line\n"
         "- One line per day — these populate calendar events\n\n"
         "Return ONLY the reminder lines, no header."
     )
@@ -2609,7 +2592,9 @@ def log_meal_feedback(feedback: str) -> dict:
             if was_first_cook:
                 first_cook_meals.append(meal["name"])
 
-            deductions = _deduct_inventory_protein(recipes[key].get("ingredients", []))
+            # Deduct what was actually cooked: swaps are always on (ground chicken, not pork)
+            deductions = _deduct_inventory_protein(
+                apply_swaps(recipes[key].get("ingredients", []), recipes[key].get("healthy_swaps")))
             all_deductions.extend(deductions)
 
         _save_metadata(recipes)
@@ -3082,6 +3067,7 @@ def swap_meal(day: str, reason: str, replacement: str = "", cuisine_direction: s
              "time_str": r.get("time", ""),
              "meal_type": r.get("meal_type", "Weeknight"),
              "is_idea": True,
+             "med_inspired": r.get("med_inspired") is True,
              "ingredients": r.get("ingredients", [])}
             for name, r in all_recipes.items()
             if r.get("status") not in ("disliked", "ignored")
@@ -3160,6 +3146,27 @@ def swap_meal(day: str, reason: str, replacement: str = "", cuisine_direction: s
                 filter_notes.append(
                     f"Couldn't find a specific match for \"{reason}\" — picked best alternative"
                 )
+
+        # 1b2. One cheat night a week (Dec 19 2026): if another night already
+        # holds it, the replacement must be Mediterranean-inspired -- unless the
+        # reason asks for the cheat ("cheat", "treat", "something fun") or names
+        # a specific dish (step 1b), which wins like a queued dish does.
+        wants_cheat = any(kw in reason_lower for kw in _CHEAT_REASON_WORDS)
+        other_cheats = sum(
+            1 for d, v in selected.items() if d != day
+            for n in _day_meals(v)
+            if (k := _find_recipe_key(n, all_recipes)) and all_recipes[k].get("med_inspired") is not True
+        )
+        if dish_matched:
+            pass
+        elif not wants_cheat and other_cheats >= _CHEAT_NIGHTS_PER_WEEK:
+            healthy = [c for c in eligible if c.get("med_inspired")]
+            if healthy:
+                eligible = healthy
+        elif wants_cheat:
+            cheats = [c for c in eligible if not c.get("med_inspired")]
+            if cheats:
+                eligible = cheats
 
         # 1c. Protein diversity — deprioritise proteins already used elsewhere this
         # week by default (not just when the reason names them), so a plain "swap
@@ -4417,8 +4424,11 @@ def get_recipe_notes(name: str) -> dict:
 
     Returns:
         {"name": resolved_name, "notes": "...", "times_cooked": N,
-         "last_cooked_date": "YYYY-MM-DD" or None}
-        notes is "" if the recipe has none recorded.
+         "last_cooked_date": "YYYY-MM-DD" or None, "healthy_swaps": [...],
+         "med_inspired": bool}
+        notes is "" if the recipe has none recorded. healthy_swaps lists the
+        always-on healthier changes (and "Serve with a side salad" for
+        protein-only dinners) -- answer "what's the healthier version" from it.
     """
     recipes = _load_metadata()
     key = _find_recipe_key(name, recipes)
@@ -4426,13 +4436,16 @@ def get_recipe_notes(name: str) -> dict:
         ask = _confirm_recipe(name, recipes, name=name)
         if ask:
             return ask
-        return {"name": name, "notes": "", "times_cooked": 0, "last_cooked_date": None}
+        return {"name": name, "notes": "", "times_cooked": 0, "last_cooked_date": None,
+                "healthy_swaps": [], "med_inspired": False}
     meta = recipes[key]
     return {
         "name": key,
         "notes": meta.get("notes", ""),
         "times_cooked": meta.get("times_cooked", 0),
         "last_cooked_date": meta.get("last_cooked_date"),
+        "healthy_swaps": swap_lines(meta),
+        "med_inspired": meta.get("med_inspired") is True,
     }
 
 

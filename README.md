@@ -42,7 +42,7 @@ A personal meal planning system built around real family constraints — health 
 
 ```
 suggest_meals.py              # Candidate meal filter — run before each weekly plan
-candidate_scoring.py          # Shared candidate filtering/scoring/inventory-matching — imported by suggest_meals.py and mcp/menu_server.py so the two paths can't drift
+candidate_scoring.py          # Shared candidate filtering/scoring/inventory-matching (carries med_inspired/is_salad/needs_veg_side; skips side_dish; protein labels read through healthy swaps) — imported by suggest_meals.py and mcp/menu_server.py so the two paths can't drift
 workflow_smoketest.py         # Pre-flight check — GitHub publish, .md structure, state paths, app binaries, TCC, ATK session expiry (27 checks)
 restart_mcp.sh                # Kill stale menu_server.py MCP subprocess(es) so the next tool call runs current code
 ruff.toml                     # Lint config (pyflakes F + pycodestyle E4/E7/E9)
@@ -202,6 +202,8 @@ Apple Events timeouts). Those two apps and their AppleScript sources
     "health": "Heart-Healthy",
     "med_inspired": true,
     "is_salad": false,
+    "needs_veg_side": false,   // protein-only dinner: side salad on list/prep guide
+    "side_dish": false,        // a side or dip: never a dinner candidate
     "healthy_swaps": [
       {"swap": "Brown rice instead of white rice (1.5 cups)", "replace": "white rice",
        "with": {"name": "brown rice", "quantity": "1.5", "unit": "cups", "category": "Dry Goods"}}

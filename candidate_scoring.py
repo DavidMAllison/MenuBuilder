@@ -15,6 +15,7 @@ import random
 import re
 
 from intake_checks import is_quick_blocked
+from healthy_swaps import apply_swaps
 from datetime import date, datetime
 
 RECENCY_WEEKS = 3          # avoid meals cooked within this many weeks
@@ -181,8 +182,13 @@ def recipe_protein(name: str, recipe: dict) -> str:
     the recipe Beef even when its ingredient list is missing the beef line
     (Spicy Beef Bulgogi, Dec 2026). Returns 'Other' only for a recipe with no
     ingredient data at all and no protein in its title."""
-    lines = [str(x) for x in (recipe.get('ingredients_raw') or [])]
-    lines += [str(i.get('name', '')) for i in (recipe.get('ingredients') or []) if isinstance(i, dict)]
+    # Swaps are always on (healthy_swaps.py): Sopa de Albondigas is cooked with
+    # turkey, so it's Turkey -- reading the original lines made it one of the
+    # few "healthy beef" recipes and the repeat-protein brake kept picking it.
+    swaps = recipe.get('healthy_swaps')
+    lines = [str(x) for x in apply_swaps(recipe.get('ingredients_raw') or [], swaps, raw=True)]
+    lines += [str(i.get('name', '')) for i in apply_swaps(recipe.get('ingredients') or [], swaps)
+              if isinstance(i, dict)]
     title = name.lower()
     title_found = _proteins_in(_NOT_MEAT.sub(' ', title))
     if not lines:
@@ -470,6 +476,8 @@ def load_candidates(recipes: dict, *, adult_names: set, garden_herbs: list,
             continue
         if str(r.get('meal_type', '')).strip().lower() == 'lunch':
             continue  # lunch-only recipes aren't dinner candidates
+        if r.get('side_dish'):
+            continue  # a side or dip (intake classification), not a dinner
 
         age_weeks = weeks_since(r.get('last_cooked_date'))
         if age_weeks < RECENCY_WEEKS:
@@ -524,6 +532,10 @@ def load_candidates(recipes: dict, *, adult_names: set, garden_herbs: list,
             'protein_out_of_stock': protein_out_of_stock,
             'garden_herbs': garden,
             'preference_flagged': preference_flagged,
+            # Mediterranean-inspired diet (Dec 19 2026): untagged = the week's cheat night
+            'med_inspired': r.get('med_inspired') is True,
+            'is_salad': bool(r.get('is_salad')),
+            'needs_veg_side': bool(r.get('needs_veg_side')),
         })
 
     return candidates, is_grill_season

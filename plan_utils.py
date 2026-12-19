@@ -22,7 +22,7 @@ except (OSError, ValueError):
     _PARTNER_NAME = "Partner"
 from typing import Callable, Optional
 
-from healthy_swaps import apply_swaps
+from healthy_swaps import VEG_SIDE_ITEM, apply_swaps
 from intake_checks import buy_ahead_days, day_before_note
 
 DAYS_ORDER = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"]
@@ -344,6 +344,8 @@ def build_shopping_csv(selected: dict, week_start: date, recipes: dict,
                 _add_structured(apply_swaps(structured, swaps), name, date_str)
             else:
                 _add_raw(apply_swaps(recipes[key].get("ingredients_raw", []), swaps, raw=True), name, date_str)
+            if recipes[key].get("needs_veg_side"):
+                _add_structured([VEG_SIDE_ITEM], f"side salad for {name}", date_str)
             for cdep in recipes[key].get("condiment_deps", []):
                 cing = condiment_ingredients(cdep)
                 if cing:
