@@ -4,6 +4,7 @@
 
 ### Healthy pool: build up fish, turkey and beef dinners
 **Status**: Open (Dec 19 2026) -- after the agent tweaks. Healthy weeknight pool: 106 chicken, 22 pork, 17 vegetarian, 9 shrimp, 6 salmon, 3 turkey, 2 other fish, 1 beef. The repeat-protein brake keeps reaching for the thin groups (Sopa de Albondigas in ~1 of 4-5 simulated weeks). ~12 healthy fish dinners are waiting in agent results. Only 13 main-dish salads (salad night repeats each roughly every 3 months). When built up, restore `check_planner_real_data`'s threshold to `weeks // 3`.
+- **Dec 19 2026, step 1 done**: added 17 waiting candidates (curated for cost -- everyday Kroger fish, splurge/whole fish skipped). Healthy pool now: fish 7->12, salmon 9->12, shrimp 10->12, turkey 3->5 (laab + pad kra pao on ground-turkey swaps), beef 1->2, salads 13->15. Still thin: turkey, lean beef, and **non-chicken main-dish salads** -- only 9 salads are salad-night eligible and 7 are chicken, so the repeat-protein brake hands salad night to One-Pan Pork Tenderloin and Panzanella Salad in ~27/60 simulated weeks and `check_planner_real_data` fails (blocks push). Next: retune `QUERY_POOLS` toward these gaps, then targeted `--topic` pulls (dry-run; tag in-session).
 
 ### Weekly picks: 6 Mediterranean-inspired nights + 1 cheat, salads
 **Status**: COMPLETE Dec 19 2026 (see release notes).
