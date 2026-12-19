@@ -115,7 +115,10 @@ def _sent_sets() -> tuple[set, set]:
     return urls, titles
 
 
-def gather_candidates() -> list:
+def gather_candidates(healthy_only: bool = True) -> list:
+    """Fresh agent-result recipes. healthy_only (Dec 19 2026): only ones the
+    Saturday pipeline tagged med_inspired -- the partner's SMS batch and the
+    weekly email both offer healthy recipes only; untagged ones wait."""
     existing_urls, existing_titles = _existing_sets()
     sent_urls, sent_titles = _sent_sets()
     dismissed_urls, dismissed_titles = _dismissed_sets()
@@ -141,6 +144,8 @@ def gather_candidates() -> list:
             if url in dismissed_urls or nt in dismissed_titles:
                 continue
             if url in seen_urls or nt in seen_titles:
+                continue
+            if healthy_only and r.get("med_inspired") is not True:
                 continue
             seen_urls.add(url)
             seen_titles.add(nt)

@@ -9,6 +9,7 @@
 **Status**: Open (Dec 19 2026).
 - Inventory deduction on "I cooked X" still removes the original ingredients, not the swapped ones
 - `compute_meal_costs.py` prices the original ingredients (moot until receipt coverage clears 50%)
+- Weekly email/partner batch can offer side salads with no protein (e.g. Ultimate Caesar Salad, Edamame Salad) -- tagged healthy but not a dinner on their own; consider requiring a protein or `is_salad` main-dish check for candidates
 - `_resolve_recipe_url` new-recipe path in `mcp/menu_server.py` (~line 1814) adds entries with `health: ""` and no diet classification -- pre-existing gap, now also skips `med_inspired`
 - `get_recipe_notes` (Keanu) doesn't return swaps yet; the recipe page and prep guide do
 

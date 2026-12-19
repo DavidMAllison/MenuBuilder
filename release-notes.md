@@ -2,6 +2,14 @@
 
 ## Dec 2026
 
+### Healthy by default: menu site, weekly email, partner batch (Dec 19 2026)
+- Menu site: new "Diet" filter (Healthy / All), on by default and reset to Healthy when switching views; hides dinners not tagged `med_inspired`. Not applied to a batch view or semantic search results
+- Weekly email and the partner's SMS batch draw only from `med_inspired` agent candidates (`gather_candidates(healthy_only=True)`); a thin week sends fewer picks rather than padding with unhealthy ones
+- Agent candidates are tagged once, on disk: `fill_menu_ideas.py` calls `tag_agent_results()` after its sweeps -- batched Haiku calls, 10 recipes per call, only for entries without a tag (**new API spend, Saturday run only**). The 196 waiting candidates were tagged in-session (no API): 110 tagged, 28 with swaps
+- The New view and Add to Collection reuse the stored tag: the New view's per-load health call and the add path's classify call are skipped when the candidate already has one (net fewer API calls)
+- `/api/collection` returns `med_inspired`
+- Tests: pipeline tagging, stored-tag reuse, healthy-only candidate pool
+
 ### Mediterranean-inspired tag and healthy swaps (Dec 19 2026)
 - New fields on recipe_metadata.json: `med_inspired`, `healthy_swaps`, `is_salad` (rules in `healthy_swaps.py`, schema in CLAUDE.md)
 - First pass reviewed in-session, no API: 244 of 350 active recipes tagged (179 as written, 65 with swaps), 106 not, 13 main-dish salads. Breaded-but-baked recipes stay untagged (cheat pool). Written by `backfill_healthy_swaps.py --from`; 65 recipe pages got a "Healthier Swaps" section (Pages 7f11a9b)

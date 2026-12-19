@@ -1021,6 +1021,44 @@ def check_healthy_swaps():
     check("intake: failed call leaves the tag out (untagged, not 'no')",
           "med_inspired" not in hs.diet_fields("Zzz", None))
 
+    # Saturday pipeline: agent results tagged once, on disk; untagged never
+    # reach the email or the partner's SMS batch.
+    import tempfile
+    import pick_partner_batch
+    with tempfile.TemporaryDirectory() as d:
+        f = Path(d) / "zzz_agent_results.json"
+        f.write_text(json.dumps([
+            {"title": "Zzz Fish", "url": "https://x/fish", "ingredients": ["1 lb cod", "4 tbsp butter"]},
+            {"title": "Zzz Ribs", "url": "https://x/ribs", "ingredients": ["2 racks ribs"]},
+            {"title": "Zzz Done", "url": "https://x/done", "ingredients": ["x"], "health": "Moderate",
+             "med_inspired": False},
+        ]))
+        seen = []
+        def fake_batch(recipes):
+            seen.extend(r["title"] for r in recipes)
+            return {0: {"health": "Heart-Healthy", "med_inspired": True, "healthy_swaps": [
+                        {"swap": "Less butter", "replace": "butter", "with": {"name": "butter", "quantity": "1"}}]},
+                    1: {"health": "Indulgent", "med_inspired": False, "healthy_swaps": []}}
+        n = hs.tag_agent_results(d, classify=fake_batch)
+        rows = json.loads(f.read_text())
+        check("pipeline: only untagged results are classified", seen == ["Zzz Fish", "Zzz Ribs"] and n == 2, seen)
+        check("pipeline: tags and swaps written back to the file",
+              rows[0]["med_inspired"] is True and rows[0]["healthy_swaps"] and rows[1]["med_inspired"] is False
+              and "healthy_swaps" not in rows[1], rows)
+        check("pipeline: nothing left to tag makes no call", hs.tag_agent_results(d, classify=fake_batch) == 0)
+        check("add: stored tag reused, no second classification",
+              hs.stored_diet(rows[0])["healthy_swaps"] and hs.stored_diet({"title": "x"}) is None)
+        def empty():
+            return set(), set()
+        with mock.patch.object(pick_partner_batch, "AGENT_RESULTS_DIR", Path(d)), \
+             mock.patch.object(pick_partner_batch, "_existing_sets", empty), \
+             mock.patch.object(pick_partner_batch, "_sent_sets", empty), \
+             mock.patch.object(pick_partner_batch, "_dismissed_sets", empty):
+            healthy = [r["title"] for r in pick_partner_batch.gather_candidates()]
+            everything = [r["title"] for r in pick_partner_batch.gather_candidates(healthy_only=False)]
+        check("batch/email: only healthy candidates offered", healthy == ["Zzz Fish"], healthy)
+        check("batch/email: healthy_only=False still sees all", len(everything) == 3, everything)
+
 
 def check_cuisine_list():
     """ld+json recipeCuisine can be a list; the entry stores one string (Oct 2026:

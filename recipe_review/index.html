@@ -1176,7 +1176,8 @@
   let searchIndexReady = false;
   let _localDebounce = null;
 
-  const activeFilters = { health: null, mealType: null, timesCooked: null, kidFriendly: null, cuisines: new Set(), sources: new Set(), recordTypes: new Set(['dinner']) };
+  // healthy: 'healthy' (default, Dec 19 2026) shows only med_inspired dinners; null = all.
+  const activeFilters = { healthy: 'healthy', health: null, mealType: null, timesCooked: null, kidFriendly: null, cuisines: new Set(), sources: new Set(), recordTypes: new Set(['dinner']) };
 
   // Restore filters from localStorage
   (function() {
@@ -1184,6 +1185,7 @@
       const saved = localStorage.getItem('menubuilder_filters');
       if (!saved) return;
       const f = JSON.parse(saved);
+      if (f.healthy !== undefined) activeFilters.healthy = f.healthy;
       if (f.health !== undefined) activeFilters.health = f.health;
       if (f.mealType !== undefined) activeFilters.mealType = f.mealType;
       if (f.timesCooked !== undefined) activeFilters.timesCooked = f.timesCooked;
@@ -1294,6 +1296,7 @@
 
   function updateFilterBadge() {
     let count = 0;
+    if (activeFilters.healthy !== null) count++;
     if (activeFilters.health !== null) count++;
     if (activeFilters.mealType !== null) count++;
     if (activeFilters.timesCooked !== null) count++;
@@ -1310,6 +1313,7 @@
     if (btn) btn.classList.toggle('has-filters', count > 0);
     try {
       localStorage.setItem('menubuilder_filters', JSON.stringify({
+        healthy: activeFilters.healthy,
         health: activeFilters.health,
         mealType: activeFilters.mealType,
         timesCooked: activeFilters.timesCooked,
@@ -1444,6 +1448,7 @@
   }
 
   function clearAllFilters() {
+    activeFilters.healthy = null;
     activeFilters.health = null;
     activeFilters.mealType = null;
     activeFilters.timesCooked = null;
@@ -1518,6 +1523,10 @@
         <div class="fs-checkbox-list">${typeHtml}</div>
       </div>
       <div class="fs-section">
+        <div class="fs-section-title">Diet</div>
+        <div class="fs-pills">${pillsHtml([['Healthy','healthy'],['All',null]],'healthy')}</div>
+      </div>
+      <div class="fs-section">
         <div class="fs-section-title">Health</div>
         <div class="fs-pills">${pillsHtml([['All',null],['Heart-Healthy','Heart-Healthy'],['Moderate','Moderate'],['Indulgent','Indulgent']],'health')}</div>
       </div>
@@ -1541,9 +1550,14 @@
     `;
   }
 
-  function applyFilters(recipes) {
+  function applyFilters(recipes, opts = {}) {
     return recipes.filter(r => {
       if (activeFilters.recordTypes.size > 0 && !activeFilters.recordTypes.has(r.record_type || 'dinner')) return false;
+      // Healthy = Mediterranean-inspired. Dinners only (lunches and condiments
+      // aren't tagged); not in a partner batch (already healthy) or a
+      // full-collection search (a search for a cheat meal should find it).
+      if (activeFilters.healthy === 'healthy' && !batchId && !opts.search
+          && (r.record_type || 'dinner') === 'dinner' && r.med_inspired !== true) return false;
       if (activeFilters.health !== null && r.health !== activeFilters.health) return false;
       if (activeFilters.mealType !== null) {
         if ((r.meal_type || '').toLowerCase() !== activeFilters.mealType.toLowerCase()) return false;
@@ -1663,6 +1677,7 @@
   async function setView(v, btn) {
     currentView = v;
     localStorage.setItem('menubuilder_view', v);
+    activeFilters.healthy = 'healthy';
     activeFilters.health = null;
     activeFilters.mealType = null;
     activeFilters.timesCooked = null;
@@ -2165,7 +2180,7 @@
     // Semantic search results bypass the normal grid
     if (searchMode === 'semantic') {
       const q = document.getElementById('search-input').value.trim();
-      const visible = applyFilters(searchResults);
+      const visible = applyFilters(searchResults, { search: true });
       if (!visible.length) {
         main.innerHTML = `<div class="empty-state"><p>No results for "${escHtml(q)}".</p></div>`;
         updateSubtitle(0);

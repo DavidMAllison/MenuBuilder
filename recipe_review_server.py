@@ -29,7 +29,7 @@ load_dotenv(Path(__file__).parent / ".env")
 
 # fill_menu_ideas is in the same directory — import its intake helpers
 sys.path.insert(0, str(Path(__file__).parent))
-from healthy_swaps import classify_diet, diet_fields  # noqa: E402
+from healthy_swaps import classify_diet, diet_fields, stored_diet, validate_swaps  # noqa: E402
 from fill_menu_ideas import (  # noqa: E402
     classify_health, classify_effort, classify_kid_friendly, parse_ingredients_structured,
     translate_title, _build_recipe_md, _title_to_filename, _infer_cooking_method,
@@ -241,12 +241,18 @@ def _tmp_fingerprint() -> str:
 
 
 def _health_cache_lookup(candidates: list) -> dict:
+    """Health for candidates the Saturday pipeline hasn't tagged yet (it stores
+    health on each agent result -- healthy_swaps.tag_agent_results). Tagged
+    ones cost nothing; only the untagged go to the model."""
     global _health_cache, _health_cache_key
+    untagged = [c for c in candidates if not c.get("health")]
+    if not untagged:
+        return {}
     key = _tmp_fingerprint()
     if key and key == _health_cache_key:
         return _health_cache
     try:
-        _health_cache = classify_health(candidates)
+        _health_cache = classify_health(untagged)
         _health_cache_key = key
     except Exception:
         _health_cache = {}
@@ -402,7 +408,8 @@ def _get_annotated_candidates() -> list:
             "cuisine":       cuisine,
             "in_collection": in_collection,
             "meal_type":     _infer_meal_type(r),
-            "health":        health_map.get(r.get("title", ""), r.get("health", "Moderate")),
+            "health":        r.get("health") or health_map.get(r.get("title", ""), "Moderate"),
+            "med_inspired":  r.get("med_inspired"),  # None = not tagged yet
             "kid_friendly":  kid_map.get(r.get("title", ""), False),
         })
 
@@ -490,8 +497,13 @@ def _classify_and_add_recipe(recipe: dict) -> tuple[dict | None, tuple | None]:
     }
 
     # Health + Mediterranean-inspired tag + healthy swaps in one call
-    # (healthy_swaps.py) -- replaced the health-only call here, no extra spend.
-    diet        = classify_diet(title, ingredients_clean, instructions_clean)
+    # (healthy_swaps.py) -- replaced the health-only call here. Agent results
+    # already tagged by the Saturday pipeline reuse that answer, no call at all.
+    diet = stored_diet(recipe)
+    if diet:
+        diet = {**diet, "healthy_swaps": validate_swaps(diet["healthy_swaps"], ingredients_clean)}
+    else:
+        diet = classify_diet(title, ingredients_clean, instructions_clean)
     prep_map    = classify_prep([r])
     effort_map  = classify_effort([r])
     ing_map     = parse_ingredients_structured([r])
@@ -919,6 +931,7 @@ def collection():
                 "time":         v.get("time", ""),
                 "yield":        v.get("servings", ""),
                 "health":       v.get("health", ""),
+                "med_inspired": v.get("med_inspired"),
                 "meal_type":    v.get("meal_type", ""),
                 "times_cooked": v.get("times_cooked", 0),
                 "image":        v.get("image", ""),

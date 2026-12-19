@@ -195,3 +195,106 @@ def diet_fields(title: str, diet: Optional[dict]) -> dict:
         if diet["healthy_swaps"]:
             out["healthy_swaps"] = diet["healthy_swaps"]
     return out
+
+
+_BATCH_PROMPT = """Classify each recipe below. Reply with a JSON array only -- no prose, one object per recipe, using its [number] as "id".
+
+health: one of Heart-Healthy, Moderate, Indulgent.
+- Heart-Healthy: lean protein (chicken breast, fish, legumes), low saturated fat, low sodium, vegetable-heavy
+- Moderate: regular chicken or pork, some cream/cheese, restaurant-style but not excessive
+- Indulgent: fried foods, red meat, heavy cream/butter sauces, high sodium, treat-meal territory
+
+med_inspired: true or false.
+{rubric}
+
+healthy_swaps: [] if the recipe qualifies as written or does not qualify at all. Otherwise the swaps that make it qualify, each
+  {{"swap": "...", "replace": "<short phrase copied exactly from the ONE ingredient line it changes, or null>", "with": {{"name": "...", "quantity": "...", "unit": "..."}} or null}}
+
+Recipes:
+{recipes}
+
+Reply format:
+[{{"id": 1, "health": "...", "med_inspired": true, "healthy_swaps": []}}, ...]"""
+
+BATCH_SIZE = 10
+
+
+def classify_diet_batch(recipes: list, client=None) -> dict:
+    """classify_diet for many recipes, BATCH_SIZE per call (the unattended
+    Saturday pipeline). recipes: [{"title", "ingredients"}]. Returns
+    {index: diet}; recipes a call failed on are simply absent."""
+    if client is None:
+        import anthropic
+        client = anthropic.Anthropic()
+    out = {}
+    for start in range(0, len(recipes), BATCH_SIZE):
+        chunk = recipes[start:start + BATCH_SIZE]
+        lines = [[i if isinstance(i, str) else _with_text(i) for i in r.get("ingredients") or []] for r in chunk]
+        block = "\n\n".join(f"[{n}] {r.get('title', '')}\n" + "\n".join(f"- {x}" for x in ings)
+                            for n, (r, ings) in enumerate(zip(chunk, lines), 1))
+        try:
+            resp = client.messages.create(
+                model="claude-haiku-4-5-20251001",
+                max_tokens=4000,
+                messages=[{"role": "user", "content": _BATCH_PROMPT.format(rubric=MED_RUBRIC, recipes=block)}],
+            )
+            m = re.search(r"\[.*\]", resp.content[0].text, re.DOTALL)
+            items = json.loads(m.group()) if m else []
+        except Exception as e:
+            print(f"  [!] diet batch failed ({len(chunk)} recipes): {e}")
+            continue
+        for item in items:
+            try:
+                n = int(item.get("id")) - 1
+            except (TypeError, ValueError):
+                continue
+            if not 0 <= n < len(chunk):
+                continue
+            health = item.get("health")
+            med = bool(item.get("med_inspired"))
+            out[start + n] = {
+                "health": health if health in ("Heart-Healthy", "Moderate", "Indulgent") else "Moderate",
+                "med_inspired": med,
+                "healthy_swaps": validate_swaps(item.get("healthy_swaps") or [], lines[n]) if med else [],
+            }
+    return out
+
+
+def stored_diet(entry: dict) -> Optional[dict]:
+    """A classification already saved on an agent result (or email token
+    payload), so Add to Collection doesn't classify it a second time."""
+    if not isinstance(entry.get("med_inspired"), bool) or not entry.get("health"):
+        return None
+    return {"health": entry["health"], "med_inspired": entry["med_inspired"],
+            "healthy_swaps": entry.get("healthy_swaps") or []}
+
+
+def tag_agent_results(results_dir, classify=classify_diet_batch) -> int:
+    """Classify every agent_results/*_agent_results.json entry that has no
+    med_inspired yet and write health/med_inspired/healthy_swaps back into
+    the file. The weekly email, the partner's SMS batch and the menu site's
+    New view all read these files. Returns the number tagged."""
+    from pathlib import Path
+    files = sorted(Path(results_dir).glob("*_agent_results.json"))
+    todo = []  # (file, index, entry)
+    loaded = {}
+    for f in files:
+        try:
+            loaded[f] = json.loads(f.read_text(encoding="utf-8"))
+        except Exception:
+            continue
+        todo += [(f, i, r) for i, r in enumerate(loaded[f]) if "med_inspired" not in r]
+    if not todo:
+        return 0
+    got = classify([{"title": r.get("title", ""), "ingredients": r.get("ingredients") or []} for _, _, r in todo])
+    changed = set()
+    for n, (f, i, r) in enumerate(todo):
+        if n in got:
+            d = got[n]
+            r.update(health=d["health"], med_inspired=d["med_inspired"])
+            if d["healthy_swaps"]:
+                r["healthy_swaps"] = d["healthy_swaps"]
+            changed.add(f)
+    for f in changed:
+        f.write_text(json.dumps(loaded[f], indent=2, ensure_ascii=False), encoding="utf-8")
+    return len(got)

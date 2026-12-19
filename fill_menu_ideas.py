@@ -900,6 +900,16 @@ def main():
     if swept_existing:
         print(f"Swept {swept_existing} already-in-collection recipe(s) out of agent_results/*.json")
 
+    # Tag candidates healthy or not (healthy_swaps.py) -- the weekly email and
+    # the partner's SMS batch only offer med_inspired recipes. Unattended, so
+    # this is an API call, batched; the menu site's New view and Add to
+    # Collection reuse the stored result instead of classifying again.
+    if not args.dry_run:
+        from healthy_swaps import tag_agent_results
+        tagged = tag_agent_results(AGENT_RESULTS_DIR)
+        if tagged:
+            print(f"Tagged {tagged} candidate(s) healthy / not healthy")
+
     # Post-run metadata cleanup — fix cuisine/source/meal_type + classify missing health/time
     print("\n--- Post-run cleanup ---")
     _cleanup = MENUBUILDER / "cleanup_agent.py"
