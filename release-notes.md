@@ -2,6 +2,16 @@
 
 ## Dec 2026
 
+### Mediterranean-inspired tag and healthy swaps (Dec 19 2026)
+- New fields on recipe_metadata.json: `med_inspired`, `healthy_swaps`, `is_salad` (rules in `healthy_swaps.py`, schema in CLAUDE.md)
+- First pass reviewed in-session, no API: 244 of 350 active recipes tagged (179 as written, 65 with swaps), 106 not, 13 main-dish salads. Breaded-but-baked recipes stay untagged (cheat pool). Written by `backfill_healthy_swaps.py --from`; 65 recipe pages got a "Healthier Swaps" section (Pages 7f11a9b)
+- Shopping list: `build_shopping_csv` applies swaps to structured and raw ingredients (also covers post-finalize meal swaps)
+- Prep guide: weekly guide adds a "Healthier swaps:" line per recipe; tonight mode lists them even when there's nothing to prep; prep steps naming a swapped ingredient get "(use X)"
+- Intake (Review UI + SMS): `classify_diet()` replaced the health-only call, so one call returns health + tag + swaps (no extra spend). Swaps whose phrase doesn't hit exactly one ingredient line are dropped. A failed call leaves `med_inspired` out (untagged, not "no")
+- `build_recipe_md(swaps=...)`; idea activation keeps an existing recipe's swaps
+- Not yet: weekly pick rules (6 tagged nights + 1 cheat, salad target) -- next step
+- Tests: `check_healthy_swaps()`
+
 ### Swap requests for pasta, salmon and seafood (Dec 15 2026)
 - "pasta"/"noodle" in a swap reason mapped to a "Pasta" label no recipe ever had: 0 matches, so a pasta request fell back to a random pick and "no more pasta" excluded nothing. `cs.is_pasta()` now checks the title and required ingredient lines (raw lines first, so "orzo, for serving" doesn't count): 45 pool recipes
 - "salmon" mapped to Fish, which excluded all 9 Salmon-labeled recipes. Now "salmon" -> Salmon, "fish" -> Fish + Salmon, "seafood" -> Fish + Salmon + Shrimp (`_in_reason_group()`)

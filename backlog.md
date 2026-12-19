@@ -2,6 +2,17 @@
 
 ## Planned Features
 
+### Weekly picks: 6 Mediterranean-inspired nights + 1 cheat, salads
+**Status**: NEXT (tags shipped Dec 19 2026). Use `med_inspired` in candidate selection: 6 of 7 nights tagged, 1 cheat; a salad-night target via `is_salad`; pair protein-only tagged recipes (~25, e.g. Bi-Level Salmon) with a vegetable side.
+
+### Healthy swaps follow-ups
+**Status**: Open (Dec 19 2026).
+- Inventory deduction on "I cooked X" still removes the original ingredients, not the swapped ones
+- `compute_meal_costs.py` prices the original ingredients (moot until receipt coverage clears 50%)
+- `_resolve_recipe_url` new-recipe path in `mcp/menu_server.py` (~line 1814) adds entries with `health: ""` and no diet classification -- pre-existing gap, now also skips `med_inspired`
+- `get_recipe_notes` (Keanu) doesn't return swaps yet; the recipe page and prep guide do
+
+
 ### Perishable Herb/Produce Pairing
 **Status**: COMPLETE Jun 15 2026.
 - `garden_herbs: ["rosemary"]` in `config.json` (update each spring/fall as what's actually growing changes)

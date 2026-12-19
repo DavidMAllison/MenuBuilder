@@ -52,6 +52,7 @@ from candidate_scoring import (
 )
 from github_sync import request_publish
 from gui_launch import request_gui_launch
+from healthy_swaps import annotate_prep, classify_diet, diet_fields, swap_lines
 from intake_checks import condiment_links, day_before_note, is_quick_blocked, run_intake_checks
 from recipe_fetch import HEADERS as _FETCH_HEADERS
 from recipe_fetch import fetch_recipe as _fetch_recipe_data
@@ -413,22 +414,14 @@ def _classify_and_write(
 
     ings_raw = fetched_data.get("ingredients", [])
 
+    # One call for health + the Mediterranean-inspired tag + healthy swaps
+    # (healthy_swaps.py) -- it replaced the health-only call, so no extra spend.
     try:
-        client = _anthropic.Anthropic(api_key=os.environ.get("ANTHROPIC_API_KEY", ""))
-        health_resp = client.messages.create(
-            model="claude-haiku-4-5-20251001",
-            max_tokens=20,
-            messages=[{"role": "user", "content": (
-                f"Classify as Heart-Healthy, Moderate, or Indulgent.\n"
-                f"Recipe: {title}\nIngredients: {ings_raw[:10]}\n"
-                "Reply with exactly one of: Heart-Healthy, Moderate, Indulgent"
-            )}],
-        )
-        health = health_resp.content[0].text.strip()
-        if health not in ("Heart-Healthy", "Moderate", "Indulgent"):
-            health = "Moderate"
+        _client = _anthropic.Anthropic(api_key=os.environ.get("ANTHROPIC_API_KEY", ""))
     except Exception:
-        health = "Moderate"
+        _client = None
+    diet = classify_diet(title, ings_raw, fetched_data.get("instructions", []), client=_client) if _client else None
+    health = diet["health"] if diet else "Moderate"
 
     title_en: Optional[str] = None
     try:
@@ -464,7 +457,8 @@ def _classify_and_write(
     fetched_data = {**fetched_data, "ingredients": ings_raw, "instructions": checks["instructions"]}
 
     md_path = _write_recipe_md(title, fetched_data, source_url, source_name, source_credit,
-                               condiments=condiment_links(checks))
+                               condiments=condiment_links(checks),
+                               swaps=(diet or {}).get("healthy_swaps"))
 
     if recipes is None:
         recipes = _load_metadata()
@@ -488,6 +482,7 @@ def _classify_and_write(
             "instructions": fetched_data.get("instructions", []),
             "ingredients": [],
             "title_en": title_en,
+            **diet_fields(title, diet),
         }
         if needs_review:
             entry["needs_review"] = True
@@ -1934,7 +1929,8 @@ def _publish(recipes: list = (), condiments: list = ()) -> None:
 
 
 def _write_recipe_md(title: str, recipe_data: dict, source_url: str, source_name: str,
-                     source_credit: str = "", condiments: Optional[dict] = None) -> Path:
+                     source_credit: str = "", condiments: Optional[dict] = None,
+                     swaps: Optional[list] = None) -> Path:
     """Write a recipe .md file to RECIPES_DIR. Returns the path.
 
     source_url/source_name/source_credit are not written into the file —
@@ -1951,6 +1947,7 @@ def _write_recipe_md(title: str, recipe_data: dict, source_url: str, source_name
         ingredients=recipe_data.get("ingredients", []),
         instructions=recipe_data.get("instructions", []),
         condiments=condiments,
+        swaps=swaps,
     )
     path.write_text(content, encoding="utf-8")
     return path
@@ -1992,7 +1989,8 @@ def _try_auto_activate(name: str, recipes: dict) -> bool:
 
     title = recipe_data.get("title") or name
     source_name = entry.get("source", source_url)
-    md_path = _write_recipe_md(title, recipe_data, source_url, source_name)
+    md_path = _write_recipe_md(title, recipe_data, source_url, source_name,
+                               swaps=entry.get("healthy_swaps"))
     activated = _activate_idea_in_metadata(name, md_path.name, recipe_data, source_url)
     if activated:
         _publish([md_path.name])
@@ -4438,6 +4436,16 @@ def get_recipe_notes(name: str) -> dict:
     }
 
 
+def _prep_steps(recipe: dict) -> list:
+    """prep_components with healthy swaps noted ("Cook white rice (use brown rice)")."""
+    return annotate_prep(recipe.get("prep_components", []), recipe.get("healthy_swaps"))
+
+
+def _swaps_text(recipe: dict) -> str:
+    lines = swap_lines(recipe)
+    return ("\nHealthier swaps:\n" + "\n".join(f"- {x}" for x in lines)) if lines else ""
+
+
 def _tomorrow_head_start(selected: dict, today_abbrev: str, recipes: dict) -> list:
     """Lines for tomorrow's meal if it has to be started tonight (24h marinade)."""
     idx = DAYS_ORDER.index(today_abbrev)
@@ -4449,7 +4457,7 @@ def _tomorrow_head_start(selected: dict, today_abbrev: str, recipes: dict) -> li
         note = day_before_note(title, recipes[key]) if key else ""
         if note:
             out.append(f"\nFor tomorrow: {note}.")
-            out += [f"- {p}" for p in recipes[key].get("prep_components", [])]
+            out += [f"- {p}" for p in _prep_steps(recipes[key])]
     return out
 
 
@@ -4513,13 +4521,13 @@ def _build_prep_guide(plan_data: dict, today: date, recipes: dict, mode: str) ->
                 blocks.append(_missing_prep_line(name, recipes))
             elif status == "none":
                 without_prep.append(name)
-                blocks.append(f"No advance prep needed for {name} — cook as-is.")
+                blocks.append(f"No advance prep needed for {name} — cook as-is." + _swaps_text(recipes[key]))
             else:
                 with_prep.append(name)
-                lines = [f"Prep for tonight — {name}:"] + [f"- {p}" for p in recipes[key]["prep_components"]]
+                lines = [f"Prep for tonight — {name}:"] + [f"- {p}" for p in _prep_steps(recipes[key])]
                 if recipes[key].get("prep_notes"):
                     lines.append(f"Note: {recipes[key]['prep_notes']}")
-                blocks.append("\n".join(lines))
+                blocks.append("\n".join(lines) + _swaps_text(recipes[key]))
         if not blocks:
             blocks.append(f"No meal in the plan for today ({today_abbrev}).")
         guide = "\n\n".join(blocks) + ("\n" + "\n".join(head_start) if head_start else "")
@@ -4548,7 +4556,8 @@ def _build_prep_guide(plan_data: dict, today: date, recipes: dict, mode: str) ->
             if status != "prep":
                 continue
             prep, notes = recipes[key]["prep_components"], recipes[key].get("prep_notes", "")
-            entry = {"meal": name, "day": day, "prep": prep, "notes": notes}
+            entry = {"meal": name, "day": day, "prep": _prep_steps(recipes[key]), "notes": notes,
+                     "swaps": swap_lines(recipes[key])}
             if day_before_note(name, recipes[key]) and days_until >= 1:
                 entry["day"] = f"{day} — start {DAYS_ORDER[DAYS_ORDER.index(day) - 1]}"
             (prep_dayof if _recipe_is_dayof(prep, notes, recipes[key]) else prep_now).append(entry)
@@ -4564,6 +4573,8 @@ def _build_prep_guide(plan_data: dict, today: date, recipes: dict, mode: str) ->
             sections += [f"  - {p}" for p in e["prep"]]
             if e["notes"]:
                 sections.append(f"  Note: {e['notes']}")
+            if e["swaps"]:
+                sections.append(f"  Healthier swaps: {'; '.join(e['swaps'])}")
     if missing:
         sections.append("\nNo prep list yet (check the recipe):")
         sections += [f"  - {n}" + (f" {u}" if (u := _url_for_name(n, recipes)) else "") for n in missing]

@@ -22,6 +22,7 @@ except (OSError, ValueError):
     _PARTNER_NAME = "Partner"
 from typing import Callable, Optional
 
+from healthy_swaps import apply_swaps
 from intake_checks import buy_ahead_days, day_before_note
 
 DAYS_ORDER = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"]
@@ -335,11 +336,14 @@ def build_shopping_csv(selected: dict, week_start: date, recipes: dict,
                 continue
             # A 24h marinade means the ingredients are needed the day before.
             date_str = (cook_date - timedelta(days=buy_ahead_days(recipes[key]))).isoformat()
+            # Healthy swaps are always on: buy brown rice, not the white rice
+            # the source calls for (see healthy_swaps.py).
+            swaps = recipes[key].get("healthy_swaps")
             structured = recipes[key].get("ingredients", [])
             if structured:
-                _add_structured(structured, name, date_str)
+                _add_structured(apply_swaps(structured, swaps), name, date_str)
             else:
-                _add_raw(recipes[key].get("ingredients_raw", []), name, date_str)
+                _add_raw(apply_swaps(recipes[key].get("ingredients_raw", []), swaps, raw=True), name, date_str)
             for cdep in recipes[key].get("condiment_deps", []):
                 cing = condiment_ingredients(cdep)
                 if cing:

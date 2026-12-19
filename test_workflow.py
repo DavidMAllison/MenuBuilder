@@ -932,6 +932,96 @@ def check_prep_guide():
         (srv._TEST_DIR / f).unlink(missing_ok=True)
 
 
+def check_healthy_swaps():
+    """Mediterranean-inspired tag (Dec 19 2026): swaps reach the shopping list,
+    the recipe page and the prep guide; intake validates what the model sends."""
+    from unittest import mock
+
+    import healthy_swaps as hs
+    from recipe_md import build_recipe_md
+    swaps = [
+        {"swap": "Brown rice instead of white rice (1.5 cups)", "replace": "white rice",
+         "with": {"name": "brown rice", "quantity": "1.5", "unit": "cups", "category": "Dry Goods"}},
+        {"swap": "Plain greek yogurt instead of sour cream (0.5 cup)", "replace": "sour cream",
+         "with": {"name": "plain greek yogurt", "quantity": "0.5", "unit": "cup", "category": "Dairy"}},
+        {"swap": "Skip the Fritos", "replace": "fritos", "with": None},
+        {"swap": "Add 15 ounces chickpeas", "replace": None,
+         "with": {"name": "chickpeas", "quantity": "15", "unit": "ounces", "category": "Pantry/Asian"}},
+        {"swap": "Bake the tortilla strips instead of frying", "replace": None, "with": None},
+    ]
+    ings = [{"name": "white rice", "quantity": "1.5", "unit": "cups", "category": "Dry Goods"},
+            {"name": "sour cream", "quantity": "1/2", "unit": "cup", "category": "Dairy"},
+            {"name": "Fritos", "quantity": "1", "unit": "bowl", "category": "Pantry/Asian"}]
+    names = [i["name"] for i in hs.apply_swaps(ings, swaps)]
+    check("swaps: structured ingredients swapped, dropped, added",
+          names == ["brown rice", "plain greek yogurt", "chickpeas"], names)
+    raw = hs.apply_swaps(["1 1/2 cups white rice", "Sour cream", "1 bowl Fritos"], swaps, raw=True)
+    check("swaps: raw lines swapped", raw == ["1.5 cups brown rice", "0.5 cup plain greek yogurt",
+                                              "15 ounces chickpeas"], raw)
+    check("swaps: no swaps leaves the list alone", hs.apply_swaps(ings, None) == ings)
+
+    fake = {"Zzz Bowl": {"ingredients": ings, "healthy_swaps": swaps}}
+    with mock.patch.object(srv, "_load_metadata", return_value=fake), \
+         mock.patch.object(srv, "LUNCH_STATE_FILE", Path("/nonexistent")):
+        csv = srv._build_shopping_csv({"Tue": "Zzz Bowl"}, date(2030, 1, 6)).lower()
+    check("swaps: shopping list buys the swapped ingredients",
+          "brown rice" in csv and "greek yogurt" in csv and "white rice" not in csv
+          and "sour cream" not in csv and "fritos" not in csv, csv)
+
+    md = build_recipe_md("T", ["1 cup white rice"], ["Cook rice."], swaps=swaps)
+    check("swaps: recipe page gets a Healthier Swaps section at the end",
+          md.rstrip().endswith("- Bake the tortilla strips instead of frying")
+          and "## Healthier Swaps" in md and md.index("## Instructions") < md.index("## Healthier Swaps"), md)
+    check("swaps: no section when there are no swaps", "Healthier" not in build_recipe_md("T", ["x"], ["y"]))
+    page = "# T\n\n## Ingredients\n\n- x\n\n## Instructions\n\n1. y\n"
+    once = hs.upsert_swaps_section(page, swaps[:1])
+    twice = hs.upsert_swaps_section(once, swaps[1:2])
+    check("swaps: rewriting the section replaces it, rest of file untouched",
+          twice.startswith(page) and twice.count("## Healthier Swaps") == 1
+          and "greek yogurt" in twice and "Brown rice" not in twice, twice)
+    check("swaps: removing swaps removes the section", hs.upsert_swaps_section(twice, []) == page)
+
+    check("salad: main-dish salad", hs.infer_is_salad("Thai Chicken Salad")
+          and hs.infer_is_salad("Hearty Green Salad with Spicy Peanut Chicken"))
+    check("salad: side salad and wraps are not",
+          not hs.infer_is_salad("Mediterranean Grilled Chicken with Tomato-Feta Salad")
+          and not hs.infer_is_salad("Chicken Caesar Salad Wraps"))
+
+    check("prep: swapped ingredient noted on the prep step",
+          hs.annotate_prep(["Cook white rice", "Chop onion"], swaps) == ["Cook white rice (use brown rice)", "Chop onion"])
+    recipes = {"Zzz Bowl": {"prep_components": ["Cook white rice"], "prep_notes": "", "healthy_swaps": swaps},
+               "Zzz Plain": {"prep_components": [], "prep_notes": "", "healthy_swaps": swaps[:1]}}
+    plan = {"meals": [{"day": "Mon", "title": "Zzz Bowl"}, {"day": "Tue", "title": "Zzz Plain"}]}
+    w = srv._build_prep_guide(plan, date(2030, 1, 6), recipes, "weekly")["prep_guide"]
+    check("prep: weekly guide lists the swaps", "Cook white rice (use brown rice)" in w
+          and "Healthier swaps: Brown rice instead of white rice" in w, w)
+    t = srv._build_prep_guide(plan, date(2030, 1, 8), recipes, "tonight")["prep_guide"]
+    check("prep: tonight shows swaps even with nothing to prep",
+          "cook as-is." in t and "Healthier swaps:\n- Brown rice instead of white rice (1.5 cups)" in t, t)
+
+    good = hs.validate_swaps([
+        {"swap": "a", "replace": "butter", "with": {"name": "olive oil"}},   # 1 match: kept
+        {"swap": "b", "replace": "salt", "with": None},                      # 2 matches: dropped
+        {"swap": "c", "replace": "saffron", "with": None},                   # 0 matches: dropped
+        {"swap": "d", "replace": None, "with": None},                        # technique: kept
+        {"swap": "e", "replace": "rice", "with": "brown rice"},              # bad with: dropped
+    ], ["4 tbsp unsalted butter", "1 tsp salt", "kosher salt", "1 cup rice"])
+    check("intake: only swaps that hit exactly one line survive", [g["swap"] for g in good] == ["a", "d"], good)
+    import types
+    reply = json.dumps({"health": "Moderate", "med_inspired": True, "healthy_swaps": [
+        {"swap": "Less butter (2 tbsp)", "replace": "butter",
+         "with": {"name": "unsalted butter", "quantity": "2", "unit": "tbsp"}}]})
+    client = types.SimpleNamespace(messages=types.SimpleNamespace(create=lambda **kw: types.SimpleNamespace(
+        content=[types.SimpleNamespace(text=reply)])))
+    diet = hs.classify_diet("Zzz Salad", ["4 tbsp unsalted butter", "1 head lettuce"], ["Mix."], client=client)
+    f = hs.diet_fields("Zzz Salad", diet)
+    check("intake: one call gives health, tag and swaps",
+          diet["health"] == "Moderate" and f["med_inspired"] is True and f["is_salad"] is True
+          and len(f["healthy_swaps"]) == 1, f)
+    check("intake: failed call leaves the tag out (untagged, not 'no')",
+          "med_inspired" not in hs.diet_fields("Zzz", None))
+
+
 def check_cuisine_list():
     """ld+json recipeCuisine can be a list; the entry stores one string (Oct 2026:
     ["Chinese", "Taiwanese"] crashed Keanu's similarity check)."""
@@ -1396,6 +1486,7 @@ def run(week_start_str: str, keep: bool) -> int:
     check_cut_swap()
     check_cuisine_list()
     check_prep_guide()
+    check_healthy_swaps()
     check_recipe_lookup()
     check_post_finalize_swaps()
     check_swap_meal_confirm(selected)

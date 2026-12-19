@@ -89,6 +89,7 @@ def _build_recipe_md(title: str, entry: dict, needs_review: bool) -> str:
         instructions=entry.get("instructions", []),
         needs_review=needs_review,
         condiments=condiment_links(entry),
+        swaps=entry.get("healthy_swaps"),
     )
 
 if not os.environ.get("ANTHROPIC_API_KEY"):

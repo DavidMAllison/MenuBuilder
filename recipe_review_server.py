@@ -29,6 +29,7 @@ load_dotenv(Path(__file__).parent / ".env")
 
 # fill_menu_ideas is in the same directory — import its intake helpers
 sys.path.insert(0, str(Path(__file__).parent))
+from healthy_swaps import classify_diet, diet_fields  # noqa: E402
 from fill_menu_ideas import (  # noqa: E402
     classify_health, classify_effort, classify_kid_friendly, parse_ingredients_structured,
     translate_title, _build_recipe_md, _title_to_filename, _infer_cooking_method,
@@ -488,7 +489,9 @@ def _classify_and_add_recipe(recipe: dict) -> tuple[dict | None, tuple | None]:
         "cuisine": recipe.get("cuisine", ""),
     }
 
-    health_map  = classify_health([r])
+    # Health + Mediterranean-inspired tag + healthy swaps in one call
+    # (healthy_swaps.py) -- replaced the health-only call here, no extra spend.
+    diet        = classify_diet(title, ingredients_clean, instructions_clean)
     prep_map    = classify_prep([r])
     effort_map  = classify_effort([r])
     ing_map     = parse_ingredients_structured([r])
@@ -508,7 +511,7 @@ def _classify_and_add_recipe(recipe: dict) -> tuple[dict | None, tuple | None]:
         "url":             gh_url,
         "cuisine":         cuisine,
         "meal_type":       _infer_meal_type(r),
-        "health":          health_map.get(title, "Moderate"),
+        "health":          diet["health"] if diet else "Moderate",
         "times_cooked":    0,
         "time":            recipe.get("time", ""),
         "servings":        recipe.get("yield", ""),
@@ -529,6 +532,7 @@ def _classify_and_add_recipe(recipe: dict) -> tuple[dict | None, tuple | None]:
         "video_url":       recipe.get("video_url", ""),
         "kid_approved":    False,
         "title_en":        title_en,
+        **diet_fields(title, diet),
     }
 
     # Required waits (24h marinade) and linked sub-recipes the source's ld+json

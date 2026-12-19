@@ -1,7 +1,7 @@
 """Shared .md file builder for every recipe intake path.
 
 Canonical structure (Jun 25 2026): Title -> Notes (optional) -> Ingredients ->
-Instructions. No metadata block -- time, servings, source, and video_url all
+Instructions -> Healthier Swaps (optional, Dec 19 2026 -- see healthy_swaps.py). No metadata block -- time, servings, source, and video_url all
 render from recipe_metadata.json via the GitHub Pages template's .meta bar
 (see menubuilder-recipes/_layouts/default.html). Duplicating them here causes
 double-rendering on the live page and, since nothing keeps two copies in
@@ -17,6 +17,8 @@ recipe file, import this.
 
 import re
 from typing import Optional
+
+from healthy_swaps import swaps_md_section
 
 _SECTION_HEADER_RE = re.compile(r"^\*\*(.+):\*\*$")
 
@@ -35,6 +37,7 @@ def build_recipe_md(
     notes: str = "",
     needs_review: bool = False,
     condiments: Optional[dict] = None,
+    swaps: Optional[list] = None,
 ) -> str:
     """Build canonical recipe markdown.
 
@@ -57,6 +60,8 @@ def build_recipe_md(
             Ingredients and links each ingredient line that names one, so a
             "5 Tbsp Homemade All-Purpose Miso Sauce" line leads to the
             actual sauce recipe instead of a dead end.
+        swaps: the recipe's `healthy_swaps`. Adds a "Healthier Swaps"
+            section at the end; omitted when empty.
     """
     lines = [f"# {title}", ""]
 
@@ -103,5 +108,9 @@ def build_recipe_md(
     for i, step in enumerate(instructions, 1):
         lines.append(f"{i}. {step}")
     lines.append("")
+
+    section = swaps_md_section(swaps)
+    if section:
+        lines += [section]
 
     return "\n".join(lines)

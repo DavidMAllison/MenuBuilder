@@ -66,6 +66,8 @@ recipe_source_patterns.md     # Decision tree for adding new recipe sources — 
 atk_agent.py                  # America's Test Kitchen — syncs saved ATK collections into recipe_metadata.json (paywall auth via Playwright, httpx for fetches)
 fill_menu_ideas.py            # Run all agents in parallel and add new results to recipe_metadata.json as status="active"; after each run, sweeps agent_results/*.json clean of dismissed and already-in-collection entries (durable list at /Users/Shared/cooking-state/dismissed_recipes.json). `--include-dismissed` skips the dismissed-recipe filter for a deliberate search; also exposed as a checkbox in the Review UI's Run Agents panel.
 intake_checks.py              # Shared intake checks (Review UI + SMS + meal swap) — required waits from instructions → advance_prep_hours + "plus N hours marinating" in time; linked sub-recipes → condiments.json + condiment_deps; single-cut boneless chicken → "breasts or thighs" with per-cut doneness/marinating (skipped when `cut_locked`). Backfilled Oct 27 2026
+healthy_swaps.py              # Mediterranean-inspired tag (Dec 19 2026): MED_RUBRIC, classify_diet() (health + med_inspired + healthy_swaps in the one intake call), apply_swaps() for the shopping list, annotate_prep()/swap_lines() for the prep guide, upsert_swaps_section() for the recipe .md, infer_is_salad()
+backfill_healthy_swaps.py     # No-API writer for session-made tags: --from F sets med_inspired/is_salad/healthy_swaps, rewrites only the Healthier Swaps section of each .md, publishes (--dry-run, --no-publish)
 backfill_chicken_cut.py       # Chicken cut rule for existing recipes: --preview saves verdicts for review, --apply writes exactly those (edits .md in place), --lock TITLE sets cut_locked
 github_sync.py                # Publish recipe/condiment .md to GitHub Pages. request_publish() spools a request (any account, e.g. Keanu as allisonbot); the com.menubuilder.githubsync LaunchAgent (plist in repo root) drains it and pushes as davidallison. Review UI calls publish() directly. No fetch/rebase; failed pushes retry every 10 min
 prep_utils.py                 # Shared prep classification — prompt, classify_prep(), parse_md_instructions(); used by fill_menu_ideas and menu_server
@@ -198,6 +200,12 @@ Apple Events timeouts). Those two apps and their AppleScript sources
     "cuisine": "Italian",
     "meal_type": "Weeknight",
     "health": "Heart-Healthy",
+    "med_inspired": true,
+    "is_salad": false,
+    "healthy_swaps": [
+      {"swap": "Brown rice instead of white rice (1.5 cups)", "replace": "white rice",
+       "with": {"name": "brown rice", "quantity": "1.5", "unit": "cups", "category": "Dry Goods"}}
+    ],
     "cooking_method": "stovetop",
     "time": "40 min",
     "times_cooked": 4,
