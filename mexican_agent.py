@@ -2,6 +2,9 @@
 """
 mexican_agent.py -- Find Mexican recipes using Claude as the agent.
 
+Finds healthy dinners (healthy_swaps.MED_RUBRIC is the bar; agent_common.py
+holds the shared prompt, keep gate and loop).
+
 Sources:
   - patijinich.com (Pati Jinich)
   - mexicoinmykitchen.com (Mely Martinez)
@@ -28,6 +31,8 @@ from pathlib import Path
 
 import httpx
 from bs4 import BeautifulSoup
+
+from agent_common import KEEP_RULE, KeepGate, healthy_brief, run_tool_loop
 from dotenv import load_dotenv
 import anthropic
 from yt_utils import enrich_recipe_from_transcript
@@ -407,9 +412,10 @@ def search_rickbayless(query: str, max_results: int = 20) -> list[dict]:
         if href in seen_urls:
             continue
         seen_urls.add(href)
-        # Title from link text; strip leading category prefix (e.g. "PorkCarnitas" -> "Carnitas")
-        raw = a.get_text(strip=True)
-        # The slug is more reliable than the link text
+        # The card is <h5>category</h5><h4>title</h4>; the whole link's text
+        # glues them ("FishAchiote-Grilled Fish"), so read the <h4>.
+        h4 = a.find("h4")
+        raw = h4.get_text(" ", strip=True) if h4 else ""
         slug = href.rstrip("/").split("/")[-1].replace("-", " ").title()
         results.append({"title": raw or slug, "url": href})
         if len(results) >= max_results:
@@ -833,131 +839,78 @@ TOOLS = [
     },
 ]
 
-SYSTEM = """You are a Mexican recipe finder. Your job is to search for recipes and return what you find — you do NOT save anything. The user will decide what to keep.
+_LIGHTER = """  - Fish and seafood → pescado a la veracruzana, fish tacos with grilled (not battered) fish and cabbage slaw, pescado zarandeado, shrimp in garlic (camarones al mojo de ajo, go light on butter), aguachile or ceviche as a meal, caldo de camarón
+  - Poultry → chicken tinga, pollo en salsa verde, sopa de lima, caldo de pollo, chicken or turkey albóndigas in tomato-chipotle broth (chipotle on the side), turkey picadillo
+  - Beans and vegetables → black bean or pinto bean soup, enfrijoladas, calabacitas with corn and beans, rajas with eggs or beans (light on crema), vegetable-stuffed peppers (not batter-fried chiles rellenos)
+  - Pork, lean only → pork tenderloin al pastor-style or in adobo, poc chuc made with loin
+  - Skip carnitas, birria, barbacoa, chorizo, carne asada, fried tacos/flautas/chimichangas, cheese-smothered enchiladas, chiles rellenos (battered) and anything built on lard or crema; suggest the lighter cousin instead.
+  - Regional requests: use your knowledge of the region's lighter dishes (Yucatán → sopa de lima, poc chuc with loin; Veracruz → fish a la veracruzana; Oaxaca → enfrijoladas, mole amarillo with chicken) rather than searching the region's name."""
+
+SYSTEM = f"""{healthy_brief(
+    wanted="fish and shrimp, black and pinto beans, turkey, brothy soups (caldos), and taco or bowl dinners piled with vegetables and salsa.",
+    lighter=_LIGHTER,
+)}
+
+You search and fetch Mexican recipes; you do NOT save anything.
 
 Available sources:
 - patijinich.com (Pati Jinich) — use search_patijinich
-- rickbayless.com (Rick Bayless) — use search_rickbayless
-- mexicoinmykitchen.com (Mely Martinez) — use search_mexicoinmykitchen; authentic home-cooking, wide dish variety
+- rickbayless.com (Rick Bayless) — use search_rickbayless; English search terms
+- mexicoinmykitchen.com (Mely Martinez) — use search_mexicoinmykitchen; authentic home cooking, wide dish variety
 - Cooking con Claudia (YouTube) — use search_claudia then fetch_recipe for each URL
-- De Mi Rancho a Tu Cocina (YouTube, Doña Ángela) — use search_rancho then fetch_rancho_recipe for each URL; traditional/rustic Mexican; videos in Spanish, recipe extracted from transcript
+- De Mi Rancho a Tu Cocina (YouTube, Doña Ángela) — use search_rancho then fetch_rancho_recipe for each URL; traditional/rustic; Spanish search terms (pescado, frijoles, pollo, calabacitas); recipe extracted from the transcript
 
 Rules:
 - Only fetch URLs returned by search tools. Never guess or construct URLs.
-- When the user asks for recipes from a specific region, use your knowledge of that region's cuisine to search for specific dishes and ingredients — do NOT search the region name directly. Examples:
-  - Oaxaca → mole negro, tlayuda, tasajo, memelas, enfrijoladas, hoja santa, chapulines, quesillo
-  - Yucatan → cochinita pibil, sopa de lima, papadzules, poc chuc, panuchos
-  - Veracruz → huachinango, picadillo, arroz a la tumbada, enchiladas veracruzanas
-  - Puebla → mole poblano, chiles en nogada, cemita, tinga
-  - Mexico City → tacos de canasta, chilaquiles, barbacoa, gorditas
-  - Chihuahua → machaca, chile colorado, caldillo, asado de bodas, discada, carne seca
-  Try 3-4 specific queries before giving up on a region.
-- Aim to find 3-5 valid recipes (with ingredients and instructions) per request.
+- Aim for 3-5 valid recipes with full ingredients and instructions per request; try another source or query if a search comes back thin.
 - Skip pages that return errors or have no ingredients/instructions.
-- When extracting ingredients, mark optional items, garnishes, or "for serving" additions with an "(optional)" prefix — e.g. "(optional) lime wedges for serving".
+{KEEP_RULE}
 - At the end, write a brief plain-text summary of what you found."""
 
-_CACHED_SYSTEM = [{"type": "text", "text": SYSTEM, "cache_control": {"type": "ephemeral"}}]
-_CACHED_TOOLS = [*TOOLS[:-1], {**TOOLS[-1], "cache_control": {"type": "ephemeral"}}]
+_SEARCHES = {
+    "search_patijinich": ("Pati Jinich", search_patijinich, 20),
+    "search_mexicoinmykitchen": ("Mexico in My Kitchen", search_mexicoinmykitchen, 10),
+    "search_claudia": ("Cooking con Claudia", search_claudia, 8),
+    "search_rancho": ("De Mi Rancho a Tu Cocina", search_rancho, 8),
+    "search_rickbayless": ("Rick Bayless", search_rickbayless, 20),
+}
 
 
 def run_agent(user_request: str) -> list[dict]:
-    messages = [{"role": "user", "content": user_request}]
-    print(f"\nSearching: {user_request}\n")
+    gate = KeepGate()
 
-    found_recipes = []
+    def handle(name: str, inp: dict):
+        if name in _SEARCHES:
+            label, fn, default_max = _SEARCHES[name]
+            print(f"  [{label}] Searching: {inp['query']!r}")
+            return fn(inp["query"], inp.get("max_results", default_max))
+        if name == "fetch_rancho_recipe":
+            print(f"  [De Mi Rancho] Fetching: {inp['url']}")
+            result = fetch_rancho(inp["url"])
+            if "error" in result:
+                print(f"  Error: {result['error']}")
+                return result
+            print(f"  Got: {result.get('title', 'unknown')}")
+            if result.get("ingredients") and result.get("instructions"):
+                gate.stage(result)
+            return result
+        if name == "fetch_recipe":
+            print(f"  Fetching: {inp['url']}")
+            result = fetch_recipe(inp["url"])
+            if "error" in result:
+                print(f"  Error: {result['error']}")
+                return result
+            time_str = _iso_to_human(result.get("total_time") or result.get("cook_time", ""))
+            result["time"] = time_str
+            print(f"  Got: {result.get('title', 'unknown')}" + (f" ({time_str})" if time_str else ""))
+            if result.get("ingredients") and result.get("instructions"):
+                if not result.get("source"):
+                    result["source"] = _source_label(result["url"])
+                gate.stage(result)
+            return result
+        return None
 
-    while True:
-        response = client.messages.create(
-            model="claude-opus-4-7",
-            max_tokens=4096,
-            thinking={"type": "adaptive"},
-            system=_CACHED_SYSTEM,
-            tools=_CACHED_TOOLS,
-            messages=messages,
-        )
-
-        if response.stop_reason == "end_turn":
-            for block in response.content:
-                if hasattr(block, "text") and block.text:
-                    print(block.text)
-            break
-
-        if response.stop_reason != "tool_use":
-            print(f"Unexpected stop reason: {response.stop_reason}")
-            break
-
-        messages.append({"role": "assistant", "content": response.content})
-        tool_results = []
-
-        for block in response.content:
-            if block.type != "tool_use":
-                continue
-
-            name, inp = block.name, block.input
-
-            if name == "search_patijinich":
-                print(f"  [Pati Jinich] Searching: {inp['query']!r}")
-                result = search_patijinich(inp["query"], inp.get("max_results", 20))
-                print(f"  Found {len(result)} result(s)")
-
-            elif name == "search_mexicoinmykitchen":
-                print(f"  [Mexico in My Kitchen] Searching: {inp['query']!r}")
-                result = search_mexicoinmykitchen(inp["query"], inp.get("max_results", 10))
-                print(f"  Found {len(result)} result(s)")
-
-            elif name == "search_claudia":
-                print(f"  [Cooking con Claudia] Searching: {inp['query']!r}")
-                result = search_claudia(inp["query"], inp.get("max_results", 8))
-                print(f"  Found {len(result)} result(s)")
-
-            elif name == "search_rancho":
-                print(f"  [De Mi Rancho a Tu Cocina] Searching: {inp['query']!r}")
-                result = search_rancho(inp["query"], inp.get("max_results", 8))
-                print(f"  Found {len(result)} result(s)")
-
-            elif name == "search_rickbayless":
-                print(f"  [Rick Bayless] Searching: {inp['query']!r}")
-                result = search_rickbayless(inp["query"], inp.get("max_results", 20))
-                print(f"  Found {len(result)} result(s)")
-
-            elif name == "fetch_rancho_recipe":
-                print(f"  [De Mi Rancho] Fetching: {inp['url']}")
-                result = fetch_rancho(inp["url"])
-                if "error" in result:
-                    print(f"  Error: {result['error']}")
-                else:
-                    title = result.get("title", "unknown")
-                    print(f"  Got: {title}")
-                    if result.get("ingredients") and result.get("instructions"):
-                        found_recipes.append(result)
-
-            elif name == "fetch_recipe":
-                print(f"  Fetching: {inp['url']}")
-                result = fetch_recipe(inp["url"])
-                if "error" in result:
-                    print(f"  Error: {result['error']}")
-                else:
-                    time_str = _iso_to_human(result.get("total_time") or result.get("cook_time", ""))
-                    result["time"] = time_str
-                    title = result.get("title", "unknown")
-                    print(f"  Got: {title}" + (f" ({time_str})" if time_str else ""))
-                    # Collect valid recipes (must have ingredients + instructions)
-                    if result.get("ingredients") and result.get("instructions"):
-                        if not result.get("source"):
-                            result["source"] = _source_label(result["url"])
-                        found_recipes.append(result)
-
-            else:
-                result = {"error": f"Unknown tool: {name}"}
-
-            tool_results.append({
-                "type": "tool_result",
-                "tool_use_id": block.id,
-                "content": json.dumps(result),
-            })
-
-        messages.append({"role": "user", "content": tool_results})
+    found_recipes = run_tool_loop(client, SYSTEM, TOOLS, user_request, handle, gate)
 
     existing = []
     if RESULTS_PATH.exists():

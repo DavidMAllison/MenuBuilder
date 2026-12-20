@@ -2,10 +2,14 @@
 """
 italian_agent.py -- Find Italian recipes from authoritative Italian cooking sites.
 
+Finds healthy dinners (healthy_swaps.MED_RUBRIC is the bar; agent_common.py
+holds the shared prompt, keep gate and loop). Kept recipes only are translated
+and converted -- fetched-but-rejected ones cost nothing more.
+
 Sources:
   - giallozafferano.com   (English, Playwright, ld+json)
   - cucchiaio.it          (Italian content → Haiku translation, Playwright fetch, sitemap search)
-  - memoriediangelina.com (English, httpx, WPRM HTML, Roman/Southern Italian focus)
+  - memoriediangelina.com (English, httpx, WP REST search, WPRM HTML, Roman/Southern Italian focus)
 
 Usage:
   python3 italian_agent.py "pasta carbonara"
@@ -24,6 +28,8 @@ from pathlib import Path
 import anthropic
 import httpx
 from bs4 import BeautifulSoup
+
+from agent_common import KEEP_RULE, KeepGate, healthy_brief, run_tool_loop
 
 if not os.environ.get("ANTHROPIC_API_KEY"):
     env_path = Path.home() / "projects/personal/sms-assistant/.env"
@@ -102,7 +108,7 @@ def fetch_giallozafferano(url: str) -> dict:
     try:
         _pw_page.goto(url)
         _pw_page.wait_for_load_state("domcontentloaded")
-        data = _pw_page.evaluate("""() => {
+        data = _pw_page.evaluate(r"""() => {
             for (const s of document.querySelectorAll('script[type="application/ld+json"]')) {
                 try {
                     const d = JSON.parse(s.textContent);
@@ -232,31 +238,25 @@ def fetch_cucchiaio(url: str) -> dict:
 # ---------------------------------------------------------------------------
 
 def search_memoriediangelina(query: str, max_results: int = 8) -> list[dict]:
-    """Search memoriediangelina.com via WordPress site search."""
+    """Search memoriediangelina.com via the WordPress REST API. Its /?s= page
+    stopped rendering results server-side (Dec 2026: 0 hits for everything)."""
     try:
         r = httpx.get(
-            f"https://memoriediangelina.com/?s={query.replace(' ', '+')}",
+            "https://memoriediangelina.com/wp-json/wp/v2/posts",
+            params={"search": query, "per_page": max_results, "_fields": "title,link"},
             headers=HEADERS, timeout=15, follow_redirects=True,
         )
-        r.raise_for_status()
+        posts = r.json()
     except Exception as e:
         return [{"error": str(e)}]
-
-    soup = BeautifulSoup(r.text, "html.parser")
+    if not isinstance(posts, list):
+        return [{"error": f"unexpected response ({r.status_code})"}]
     results = []
-    seen = set()
-    for a in soup.find_all("a", href=True):
-        href = a["href"]
-        if not re.search(r"/\d{4}/\d{2}/\d{2}/", href):
-            continue
-        if href in seen:
-            continue
-        title = a.get_text(strip=True)
-        if title and "memoriediangelina.com" in href:
-            seen.add(href)
-            results.append({"title": title, "url": href})
-            if len(results) >= max_results:
-                break
+    for post in posts:
+        title = html_lib.unescape(BeautifulSoup(post.get("title", {}).get("rendered", ""), "html.parser").get_text())
+        link = post.get("link", "")
+        if title and link:
+            results.append({"title": title, "url": link})
     return results
 
 
@@ -330,7 +330,10 @@ def fetch_memoriediangelina(url: str) -> dict:
         return {"error": "Recipe references other recipes and is not self-contained", "url": url}
 
     time_mins = soup.select_one(".wprm-recipe-total_time-minutes")
-    time_str = f"{time_mins.text.strip()} minutes" if time_mins else ""
+    # The span sometimes carries its own unit ("45 minutes") -- don't add another.
+    time_str = time_mins.get_text(" ", strip=True) if time_mins else ""
+    if time_str.isdigit():
+        time_str += " minutes"
     servings = soup.select_one(".wprm-recipe-servings")
     og_image = soup.find("meta", property="og:image")
 
@@ -543,157 +546,97 @@ TOOLS = [
     },
 ]
 
-SYSTEM = """You are an Italian recipe finder. Your job is to search all three sources and return the best results.
+_LIGHTER = """  - Fish → pesce all'acqua pazza (cod or tilapia in tomato broth), merluzzo/baccalà alla livornese, salmone al forno, gamberi (shrimp) with tomatoes and white beans, tonno e fagioli
+  - Legumes and soups → pasta e ceci, pasta e fagioli, ribollita, minestrone, lenticchie in umido, zuppa di farro, white beans and greens
+  - Poultry → pollo alla cacciatora, chicken piccata (not breaded), turkey or chicken polpette in sugo, pollo al limone
+  - Vegetable mains → caponata with beans, peperonata with eggs, frittata di verdure, stuffed peppers or zucchini with grains
+  - Pasta in moderation only: vegetable-heavy sauces (pomodoro, broccoli, zucchini, seafood); skip carbonara, cacio e pepe, amatriciana/gricia (guanciale), lasagna, pasta al forno and cream sauces."""
+
+SYSTEM = f"""{healthy_brief(
+    wanted="fish and seafood (cod, salmon, shrimp, canned tuna), beans and chickpeas, vegetable soups and stews; pasta only when vegetables or legumes are the bulk.",
+    lighter=_LIGHTER,
+)}
+
+You search and fetch Italian recipes; you do NOT save anything.
 
 Sources:
 - giallozafferano.com — largest Italian cooking site, English, use search_giallozafferano
-- cucchiaio.it — Italy's most-used cooking site, Italian content (auto-translated), use search_cucchiaio with ITALIAN terms
+- cucchiaio.it — Italy's most-used cooking site, Italian content (auto-translated after you keep it), use search_cucchiaio with ITALIAN terms
 - memoriediangelina.com — Frank Fariello's Roman and Southern Italian site, English, use search_memoriediangelina
 
 Routing:
-- Always search all 3 sources for each request.
-- For cucchiaio.it: use the Italian name of the dish or Italian ingredient terms. English terms won't match.
-- Fetch 2-3 promising results per source. Prefer weeknight-friendly recipes (≤60 min) unless the query is clearly a weekend dish.
-- Skip results with errors or missing content.
-
-Italian cuisine reference:
-- Pasta: carbonara, amatriciana, cacio e pepe, arrabbiata, puttanesca, ragù bolognese, pasta e fagioli, pasta e ceci, bucatini, rigatoni all'amatriciana, pasta al forno, lasagna, gnocchi
-- Meat: saltimbocca, ossobuco, abbacchio, polpette, pollo cacciatore, cotoletta, bistecca, involtini, braciole, spezzatino, scaloppine, arrosto
-- Fish: branzino, baccalà, triglie, tonno, sarde, spigola, fritto misto, acqua pazza
-- Vegetarian: parmigiana di melanzane, ribollita, minestrone, caponata, peperonata, frittata, risotto
-- Roman: cacio e pepe, carbonara, amatriciana, gricia, pasta al tonno, fiori di zucca, carciofi alla romana, saltimbocca, abbacchio a scottadito
+- Search at least 2 sources per request.
+- For cucchiaio.it: use the Italian name of the dish or Italian ingredient terms (merluzzo, gamberi, ceci, fagioli, lenticchie). English terms won't match.
+- Each source has its own fetch tool -- use the one that matches the URL.
 
 Rules:
 - Only fetch URLs returned by the search tools. Do not construct or guess URLs.
-- Aim for 6-8 valid recipes total.
-- When extracting ingredients, mark optional items, garnishes, or "for serving" additions with an "(optional)" prefix — e.g. "(optional) grated Parmesan for serving".
-- At the end, print a brief summary of what you found."""
-
-_CACHED_SYSTEM = [{"type": "text", "text": SYSTEM, "cache_control": {"type": "ephemeral"}}]
-_CACHED_TOOLS = [*TOOLS[:-1], {**TOOLS[-1], "cache_control": {"type": "ephemeral"}}]
+- Aim for 3-5 valid recipes with full ingredients and instructions per request; try another source or query if a search comes back thin.
+- Skip results with errors or missing content.
+{KEEP_RULE}
+- At the end, write a brief plain-text summary of what you found."""
 
 
 # ---------------------------------------------------------------------------
 # Agent loop
 # ---------------------------------------------------------------------------
 
+_SEARCHES = {
+    "search_giallozafferano": ("GialloZafferano", search_giallozafferano),
+    "search_cucchiaio": ("Cucchiaio d'Argento", search_cucchiaio),
+    "search_memoriediangelina": ("Memorie di Angelina", search_memoriediangelina),
+}
+_FETCHES = {
+    "fetch_giallozafferano": ("GialloZafferano", fetch_giallozafferano),
+    "fetch_cucchiaio": ("Cucchiaio d'Argento", fetch_cucchiaio),
+    "fetch_memoriediangelina": ("Memorie di Angelina", fetch_memoriediangelina),
+}
+
+
 def run_agent(user_request: str) -> list[dict]:
     global _pw_page
-    messages = [{"role": "user", "content": user_request}]
-    print(f"\nSearching: {user_request}\n")
+    gate = KeepGate()
 
-    found_recipes: list[dict] = []
-    cucchiaio_results: list[dict] = []       # track for batch translation
-    memoriediangelina_results: list[dict] = []  # track for measurement conversion
-
-    def _run_loop() -> None:
-        while True:
-            response = client.messages.create(
-                model="claude-opus-4-7",
-                max_tokens=4096,
-                thinking={"type": "adaptive"},
-                system=_CACHED_SYSTEM,
-                tools=_CACHED_TOOLS,
-                messages=messages,
-            )
-
-            if response.stop_reason == "end_turn":
-                for block in response.content:
-                    if hasattr(block, "text") and block.text:
-                        print(block.text)
-                break
-
-            if response.stop_reason != "tool_use":
-                print(f"Unexpected stop reason: {response.stop_reason}")
-                break
-
-            messages.append({"role": "assistant", "content": response.content})
-            tool_results = []
-
-            for block in response.content:
-                if block.type != "tool_use":
-                    continue
-                name, inp = block.name, block.input
-
-                if name == "search_giallozafferano":
-                    print(f"  [GialloZafferano] Searching: {inp['query']!r}")
-                    result = search_giallozafferano(inp["query"], inp.get("max_results", 8))
-                    print(f"  Found {len(result)} result(s)")
-
-                elif name == "search_cucchiaio":
-                    print(f"  [Cucchiaio d'Argento] Searching: {inp['query']!r}")
-                    result = search_cucchiaio(inp["query"], inp.get("max_results", 8))
-                    print(f"  Found {len(result)} result(s)")
-
-                elif name == "search_memoriediangelina":
-                    print(f"  [Memorie di Angelina] Searching: {inp['query']!r}")
-                    result = search_memoriediangelina(inp["query"], inp.get("max_results", 8))
-                    print(f"  Found {len(result)} result(s)")
-
-                elif name == "fetch_giallozafferano":
-                    print(f"  Fetching: {inp['url']}")
-                    result = fetch_giallozafferano(inp["url"])
-                    if "error" in result:
-                        print(f"  Error: {result['error']}")
-                    else:
-                        result["time"] = _iso_to_human(result.pop("total_time", ""))
-                        result["source"] = "GialloZafferano"
-                        print(f"  Got: {result.get('title', '?')}" + (f" ({result['time']})" if result.get("time") else ""))
-                        if result.get("ingredients") and result.get("instructions"):
-                            found_recipes.append(result)
-
-                elif name == "fetch_cucchiaio":
-                    print(f"  Fetching: {inp['url']}")
-                    result = fetch_cucchiaio(inp["url"])
-                    if "error" in result:
-                        print(f"  Error: {result['error']}")
-                    else:
-                        result["source"] = "Cucchiaio d'Argento"
-                        print(f"  Got: {result.get('title', '?')} [IT — will translate]")
-                        if result.get("ingredients") and result.get("instructions"):
-                            found_recipes.append(result)
-                            cucchiaio_results.append(result)
-
-                elif name == "fetch_memoriediangelina":
-                    print(f"  Fetching: {inp['url']}")
-                    result = fetch_memoriediangelina(inp["url"])
-                    if "error" in result:
-                        print(f"  Error: {result['error']}")
-                    else:
-                        result["source"] = "Memorie di Angelina"
-                        print(f"  Got: {result.get('title', '?')}" + (f" ({result.get('time', '')})" if result.get("time") else ""))
-                        if result.get("ingredients") and result.get("instructions"):
-                            found_recipes.append(result)
-                            memoriediangelina_results.append(result)
-
-                else:
-                    result = {"error": f"Unknown tool: {name}"}
-
-                tool_results.append({
-                    "type": "tool_result",
-                    "tool_use_id": block.id,
-                    "content": json.dumps(result),
-                })
-
-            messages.append({"role": "user", "content": tool_results})
+    def handle(name: str, inp: dict):
+        if name in _SEARCHES:
+            label, fn = _SEARCHES[name]
+            print(f"  [{label}] Searching: {inp['query']!r}")
+            return fn(inp["query"], inp.get("max_results", 8))
+        if name in _FETCHES:
+            label, fn = _FETCHES[name]
+            print(f"  Fetching: {inp['url']}")
+            result = fn(inp["url"])
+            if "error" in result:
+                print(f"  Error: {result['error']}")
+                return result
+            if "total_time" in result and not result.get("time"):
+                result["time"] = _iso_to_human(result.pop("total_time", ""))
+            result["source"] = label
+            print(f"  Got: {result.get('title', '?')}" + (f" ({result['time']})" if result.get("time") else ""))
+            if result.get("ingredients") and result.get("instructions"):
+                gate.stage(result)
+            return result
+        return None
 
     from playwright.sync_api import sync_playwright
     with sync_playwright() as pw:
         browser = pw.chromium.launch(headless=True)
         _pw_page = browser.new_page()
         try:
-            _run_loop()
+            found_recipes = run_tool_loop(client, SYSTEM, TOOLS, user_request, handle, gate)
         finally:
             browser.close()
             _pw_page = None
 
-    # Translate cucchiaio.it content from Italian to English, then normalize measurements
+    # Translate kept cucchiaio.it content from Italian to English, then normalize measurements
+    cucchiaio_results = [r for r in found_recipes if r.get("source") == "Cucchiaio d'Argento"]
     if cucchiaio_results:
         print(f"\nTranslating {len(cucchiaio_results)} Cucchiaio d'Argento recipe(s) via Haiku...")
         _translate_cucchiaio_batch(cucchiaio_results)
         _convert_measurements_batch(cucchiaio_results)
 
     # Convert metric measurements in Memorie di Angelina recipes
+    memoriediangelina_results = [r for r in found_recipes if r.get("source") == "Memorie di Angelina"]
     if memoriediangelina_results:
         print(f"Converting measurements in {len(memoriediangelina_results)} Memorie di Angelina recipe(s)...")
         _convert_measurements_batch(memoriediangelina_results)

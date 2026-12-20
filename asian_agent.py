@@ -2,12 +2,16 @@
 """
 asian_agent.py -- Find Asian recipes (Japanese, Korean, Thai, Vietnamese, Chinese) using Claude.
 
+Finds healthy dinners (healthy_swaps.MED_RUBRIC is the bar; agent_common.py
+holds the shared prompt, keep gate and loop).
+
 Sources:
   - justonecookbook.com  (Namiko Hirasawa Chen -- Japanese)
-  - maangchi.com         (Maangchi -- Korean)
+  - koreanbapsang.com    (Hyosun Ro -- Korean; WP REST search, ld+json)
   - hot-thai-kitchen.com (Pailin Chongchitnant -- Thai)
   - vietworldkitchen.com (Andrea Nguyen -- Vietnamese)
   - thewoksoflife.com    (The Leung Family -- Chinese/Pan-Asian)
+  (maangchi.com dropped Dec 2026 -- 403 to every client on search, API and recipe pages.)
 
 Usage:
   recipe "Japanese miso soup"
@@ -29,6 +33,8 @@ import httpx
 from bs4 import BeautifulSoup
 import anthropic
 
+from agent_common import KEEP_RULE, KeepGate, healthy_brief, run_tool_loop
+
 if not os.environ.get("ANTHROPIC_API_KEY"):
     env_path = Path.home() / "projects/personal/sms-assistant/.env"
     if env_path.exists():
@@ -39,6 +45,13 @@ if not os.environ.get("ANTHROPIC_API_KEY"):
 
 RESULTS_PATH = Path.home() / "Dropbox/LLMContext/cooking/agent_results/asian_agent_results.json"
 HEADERS = {"User-Agent": "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36"}
+# Sites that 403 the browser string above but serve httpx's own User-Agent
+# (Dec 2026 test). Just One Cookbook is the opposite -- it 403s the honest UA.
+_HONEST_UA_DOMAINS = ("hot-thai-kitchen.com", "koreanbapsang.com")
+
+
+def _headers_for(url: str) -> dict:
+    return {} if any(d in url for d in _HONEST_UA_DOMAINS) else HEADERS
 
 client = anthropic.Anthropic()
 
@@ -110,45 +123,29 @@ def search_justonecookbook(query: str, max_results: int = 12) -> list[dict]:
 
 
 # ---------------------------------------------------------------------------
-# Maangchi -- Korean (maangchi.com)
-# Search via /recipes?q=; recipe links at /recipe/<slug>
+# Korean Bapsang -- Korean (koreanbapsang.com)
+# WP REST API search; ld+json on recipe pages. Replaced Maangchi (Dec 2026),
+# which now 403s every request.
 # ---------------------------------------------------------------------------
 
-def search_maangchi(query: str, max_results: int = 20) -> list[dict]:
-    """Search maangchi.com for Korean recipes via WordPress ?s= search."""
-    url = f"https://www.maangchi.com/?s={query.replace(' ', '+')}"
+def search_koreanbapsang(query: str, max_results: int = 12) -> list[dict]:
+    """Search koreanbapsang.com via the WordPress REST API."""
+    url = "https://www.koreanbapsang.com/wp-json/wp/v2/posts"
+    params = {"search": query, "per_page": max_results, "_fields": "title,link"}
     try:
         with httpx.Client(timeout=15, follow_redirects=True) as http:
-            resp = http.get(url, headers=HEADERS)
-            resp.raise_for_status()
+            resp = http.get(url, params=params, headers=_headers_for(url))
+            posts = resp.json()
     except Exception as e:
         return [{"error": str(e)}]
-
-    soup = BeautifulSoup(resp.text, "html.parser")
+    if not isinstance(posts, list):
+        return [{"error": f"unexpected response ({resp.status_code})"}]
     results = []
-    seen = set()
-
-    for a in soup.find_all("a", href=True):
-        href = a["href"]
-        # Only recipe pages; skip #comment anchors
-        if "maangchi.com/recipe/" not in href or "#" in href:
-            continue
-        if href in seen:
-            continue
-        seen.add(href)
-        title_el = a.find(["h2", "h3", "h4"]) or a
-        title = title_el.get_text(strip=True)
-        if not title:
-            parent = a.find_parent(["article", "div", "li"])
-            if parent:
-                h = parent.find(["h2", "h3", "h4"])
-                title = h.get_text(strip=True) if h else ""
-        if not title:
-            title = href.rstrip("/").split("/")[-1].replace("-", " ").title()
-        results.append({"title": title, "url": href})
-        if len(results) >= max_results:
-            break
-
+    for post in posts:
+        title = BeautifulSoup(post.get("title", {}).get("rendered", ""), "html.parser").get_text()
+        link = post.get("link", "")
+        if title and link:
+            results.append({"title": title, "url": link})
     return results
 
 
@@ -170,7 +167,7 @@ def search_hotthaikikitchen(query: str, max_results: int = 15) -> list[dict]:
     url = f"https://hot-thai-kitchen.com/?s={query.replace(' ', '+')}"
     try:
         with httpx.Client(timeout=15, follow_redirects=True) as http:
-            resp = http.get(url, headers=HEADERS)
+            resp = http.get(url, headers=_headers_for(url))
             resp.raise_for_status()
     except Exception as e:
         return [{"error": str(e)}]
@@ -278,7 +275,7 @@ def fetch_recipe(url: str) -> dict:
     """Fetch a recipe page and extract structured data from ld+json."""
     try:
         with httpx.Client(timeout=20, follow_redirects=True) as http:
-            resp = http.get(url, headers=HEADERS)
+            resp = http.get(url, headers=_headers_for(url))
             resp.raise_for_status()
     except Exception as e:
         return {"error": str(e), "url": url}
@@ -398,6 +395,8 @@ def _iso_to_human(iso: str) -> str:
 def _source_label(url: str) -> str:
     if "justonecookbook.com" in url:
         return "Just One Cookbook"
+    if "koreanbapsang.com" in url:
+        return "Korean Bapsang"
     if "maangchi.com" in url:
         return "Maangchi"
     if "hot-thai-kitchen.com" in url:
@@ -412,7 +411,7 @@ def _source_label(url: str) -> str:
 def _cuisine_from_url(url: str) -> str:
     if "justonecookbook.com" in url:
         return "Japanese"
-    if "maangchi.com" in url:
+    if "maangchi.com" in url or "koreanbapsang.com" in url:
         return "Korean"
     if "hot-thai-kitchen.com" in url:
         return "Thai"
@@ -446,19 +445,18 @@ TOOLS = [
         },
     },
     {
-        "name": "search_maangchi",
+        "name": "search_koreanbapsang",
         "description": (
-            "Search maangchi.com for Korean recipes. "
-            "Use for any Korean dish: bulgogi, bibimbap, tteokbokki, kimchi jjigae, "
-            "doenjang jjigae, japchae, galbi, dakgalbi, sundubu jjigae, haemul pajeon, "
-            "gimbap, bossam, samgyeopsal, naengmyeon, kongnamul, and all banchan. "
+            "Search koreanbapsang.com (Hyosun Ro) for Korean recipes. "
+            "Use for any Korean dish: bibimbap, sundubu jjigae, doenjang jjigae, japchae, "
+            "dakgalbi, saengseon jorim (braised fish), godeungeo gui, dubu jorim, naengmyeon. "
             "Apply culinary knowledge — a dish you know to be Korean should go here."
         ),
         "input_schema": {
             "type": "object",
             "properties": {
                 "query": {"type": "string", "description": "Search term (dish name or ingredient)"},
-                "max_results": {"type": "integer", "description": "Max results (default 20)"},
+                "max_results": {"type": "integer", "description": "Max results (default 12)"},
             },
             "required": ["query"],
         },
@@ -533,131 +531,74 @@ TOOLS = [
     },
 ]
 
-SYSTEM = """You are an Asian recipe finder covering Japanese, Korean, Thai, Vietnamese, and Chinese cuisines. Your job is to search for recipes and return what you find — you do NOT save anything. The user decides what to keep.
+_LIGHTER = """  - Japanese → broiled salmon or cod (shioyaki, miso, teriyaki with less sugar), oyakodon, tofu or chicken donburi, soba noodle salad, nabe hot pot, ginger pork with lean loin
+  - Korean → bibimbap with lean protein, sundubu or doenjang jjigae (keep it mild), saengseon jorim (braised fish), dubu jorim (braised tofu), japchae heavy on vegetables
+  - Thai → larb with chicken or turkey, pla neung manao (steamed fish with lime), tom kha with light coconut milk, yum main-dish salads, vegetable-heavy stir-fries, mild curries with light coconut milk
+  - Vietnamese → bun bowls with grilled fish, shrimp or chicken, ca kho to (caramelized fish), canh chua (sour fish soup), goi ga (chicken cabbage salad), fresh rolls as a meal
+  - Chinese → steamed fish with ginger and scallion, shrimp or tofu stir-fries with lots of vegetables, mild mapo tofu with less oil, egg drop soup with tofu and greens. Skip battered/fried dishes (General Tso's, orange or sweet-and-sour chicken)."""
+
+SYSTEM = f"""{healthy_brief(
+    wanted="fish (salmon, cod, tilapia), shrimp and tofu; noodle or rice bowls loaded with vegetables; main-dish noodle salads.",
+    lighter=_LIGHTER,
+)}
+
+You search and fetch Asian recipes (Japanese, Korean, Thai, Vietnamese, Chinese); you do NOT save anything.
 
 Available sources:
 - justonecookbook.com (Japanese) — use search_justonecookbook
-- maangchi.com (Korean) — use search_maangchi
+- koreanbapsang.com (Korean) — use search_koreanbapsang
 - hot-thai-kitchen.com (Thai) — use search_hotthaikikitchen
 - vietworldkitchen.com (Vietnamese) — use search_vietworldkitchen
 - thewoksoflife.com (Chinese/Pan-Asian) — use search_woksoflife
 
 Routing rules:
 - Apply culinary knowledge to route — do not rely on keywords alone.
-- Japanese dish → search_justonecookbook
-- Korean dish → search_maangchi
-- Thai dish → search_hotthaikikitchen
-- Vietnamese dish → search_vietworldkitchen
-- Chinese dish (any region — Cantonese, Sichuan, Hunan, Shanghainese, Chinese-American) → search_woksoflife
-- "Asian" or ambiguous query (e.g. "stir-fry", "noodles", "weeknight") → search 2-3 sources most likely to yield relevant results
-- Multi-cuisine request → search all relevant sources
-
-Cuisine reference (use your knowledge to extend this list):
-- Japanese: ramen, miso soup, teriyaki, gyoza, karaage, tonkatsu, sushi, onigiri, udon, soba, tempura, okonomiyaki, oyakodon, yakitori, shabu-shabu, sukiyaki, agedashi tofu
-- Korean: bulgogi, bibimbap, tteokbokki, kimchi jjigae, doenjang jjigae, japchae, galbi, dakgalbi, sundubu jjigae, haemul pajeon, gimbap, naengmyeon, banchan, gamjatang
-- Thai: pad thai, pad see ew, green curry, red curry, massaman, panang, tom kha, tom yum, larb, som tum, khao pad, khao man gai, pad kra pao, mango sticky rice, khao soi
-- Vietnamese: pho, banh mi, bun bo hue, bun cha, com tam, goi cuon, cha gio, bo kho, ca kho to, thit kho, canh chua, bun rieu, chao ga
-- Chinese: kung pao chicken, mapo tofu, char siu, beef and broccoli, dan dan noodles, hot and sour soup, General Tso's, dumplings, lo mein, congee, red braised pork belly, twice-cooked pork, Peking duck, fried rice, egg drop soup, lion's head meatballs
+- Japanese → search_justonecookbook; Korean → search_koreanbapsang; Thai → search_hotthaikikitchen; Vietnamese → search_vietworldkitchen; Chinese (any region) → search_woksoflife
+- "Asian" or ambiguous query (e.g. "stir-fry", "noodles", "weeknight", "salmon") → search 2-3 sources most likely to yield relevant results
 
 Rules:
 - Only fetch URLs returned by search tools. Never guess or construct URLs.
-- Aim for 3-5 valid recipes (with ingredients and instructions) per request.
+- Aim for 3-5 valid recipes with full ingredients and instructions per request; try another source or query if a search comes back thin.
 - Skip pages that return errors or have no ld+json schema.
 - Search with specific dish names or ingredients — not vague terms like "Asian recipe."
-- For general/ambiguous queries: search 2-3 sources using dish terms that would naturally appear in each cuisine.
-- When extracting ingredients, mark optional items, garnishes, or "for serving" additions with an "(optional)" prefix — e.g. "(optional) raw egg yolk for dipping".
-- At the end, print a brief plain-text summary of what you found."""
+{KEEP_RULE}
+- At the end, write a brief plain-text summary of what you found."""
 
-_CACHED_SYSTEM = [{"type": "text", "text": SYSTEM, "cache_control": {"type": "ephemeral"}}]
-_CACHED_TOOLS = [*TOOLS[:-1], {**TOOLS[-1], "cache_control": {"type": "ephemeral"}}]
+_SEARCHES = {
+    "search_justonecookbook": ("Just One Cookbook", search_justonecookbook, 12),
+    "search_koreanbapsang": ("Korean Bapsang", search_koreanbapsang, 12),
+    "search_hotthaikikitchen": ("Hot Thai Kitchen", search_hotthaikikitchen, 15),
+    "search_vietworldkitchen": ("Viet World Kitchen", search_vietworldkitchen, 15),
+    "search_woksoflife": ("Woks of Life", search_woksoflife, 12),
+}
 
 
 def run_agent(user_request: str) -> list[dict]:
-    messages = [{"role": "user", "content": user_request}]
-    print(f"\nSearching: {user_request}\n")
+    gate = KeepGate()
 
-    found_recipes = []
+    def handle(name: str, inp: dict):
+        if name in _SEARCHES:
+            label, fn, default_max = _SEARCHES[name]
+            print(f"  [{label}] Searching: {inp['query']!r}")
+            return fn(inp["query"], inp.get("max_results", default_max))
+        if name == "fetch_recipe":
+            print(f"  Fetching: {inp['url']}")
+            result = fetch_recipe(inp["url"])
+            if "error" in result:
+                print(f"  Error: {result['error']}")
+                return result
+            time_str = _iso_to_human(result.get("total_time") or result.get("cook_time", ""))
+            result["time"] = time_str
+            print(f"  Got: {result.get('title', 'unknown')}" + (f" ({time_str})" if time_str else ""))
+            if result.get("ingredients") and result.get("instructions"):
+                result["source"] = _source_label(result["url"])
+                if not result.get("cuisine"):
+                    result["cuisine"] = _cuisine_from_url(result["url"])
+                gate.stage(result)
+            return result
+        return None
 
-    while True:
-        response = client.messages.create(
-            model="claude-opus-4-7",
-            max_tokens=4096,
-            thinking={"type": "adaptive"},
-            system=_CACHED_SYSTEM,
-            tools=_CACHED_TOOLS,
-            messages=messages,
-        )
-
-        if response.stop_reason == "end_turn":
-            for block in response.content:
-                if hasattr(block, "text") and block.text:
-                    print(block.text)
-            break
-
-        if response.stop_reason != "tool_use":
-            print(f"Unexpected stop reason: {response.stop_reason}")
-            break
-
-        messages.append({"role": "assistant", "content": response.content})
-        tool_results = []
-
-        for block in response.content:
-            if block.type != "tool_use":
-                continue
-
-            name, inp = block.name, block.input
-
-            if name == "search_justonecookbook":
-                print(f"  [Just One Cookbook] Searching: {inp['query']!r}")
-                result = search_justonecookbook(inp["query"], inp.get("max_results", 12))
-                print(f"  Found {len(result)} result(s)")
-
-            elif name == "search_maangchi":
-                print(f"  [Maangchi] Searching: {inp['query']!r}")
-                result = search_maangchi(inp["query"], inp.get("max_results", 20))
-                print(f"  Found {len(result)} result(s)")
-
-            elif name == "search_hotthaikikitchen":
-                print(f"  [Hot Thai Kitchen] Searching: {inp['query']!r}")
-                result = search_hotthaikikitchen(inp["query"], inp.get("max_results", 15))
-                print(f"  Found {len(result)} result(s)")
-
-            elif name == "search_vietworldkitchen":
-                print(f"  [Viet World Kitchen] Searching: {inp['query']!r}")
-                result = search_vietworldkitchen(inp["query"], inp.get("max_results", 15))
-                print(f"  Found {len(result)} result(s)")
-
-            elif name == "search_woksoflife":
-                print(f"  [Woks of Life] Searching: {inp['query']!r}")
-                result = search_woksoflife(inp["query"], inp.get("max_results", 12))
-                print(f"  Found {len(result)} result(s)")
-
-            elif name == "fetch_recipe":
-                print(f"  Fetching: {inp['url']}")
-                result = fetch_recipe(inp["url"])
-                if "error" in result:
-                    print(f"  Error: {result['error']}")
-                else:
-                    time_str = _iso_to_human(result.get("total_time") or result.get("cook_time", ""))
-                    result["time"] = time_str
-                    title = result.get("title", "unknown")
-                    print(f"  Got: {title}" + (f" ({time_str})" if time_str else ""))
-                    if result.get("ingredients") and result.get("instructions"):
-                        result["source"] = _source_label(result["url"])
-                        if not result.get("cuisine"):
-                            result["cuisine"] = _cuisine_from_url(result["url"])
-                        found_recipes.append(result)
-
-            else:
-                result = {"error": f"Unknown tool: {name}"}
-
-            tool_results.append({
-                "type": "tool_result",
-                "tool_use_id": block.id,
-                "content": json.dumps(result),
-            })
-
-        messages.append({"role": "user", "content": tool_results})
+    found_recipes = run_tool_loop(client, SYSTEM, TOOLS, user_request, handle, gate)
 
     existing = []
     if RESULTS_PATH.exists():

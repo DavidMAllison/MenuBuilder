@@ -77,6 +77,7 @@ CUISINE_VARIANT_MAP = {
 _DOMAIN_CUISINE = {
     "seriouseats.com":           "American",
     "maangchi.com":              "Korean",
+    "koreanbapsang.com":         "Korean",
     "justonecookbook.com":       "Japanese",
     "hotthaikitchen.com":        "Thai",
     "vietworldkitchen.com":      "Vietnamese",
@@ -100,6 +101,7 @@ _DOMAIN_CUISINE = {
 _DOMAIN_SOURCE = {
     "seriouseats.com":           "Serious Eats",
     "maangchi.com":              "Maangchi",
+    "koreanbapsang.com":         "Korean Bapsang",
     "justonecookbook.com":       "Just One Cookbook",
     "hotthaikitchen.com":        "Hot Thai Kitchen",
     "vietworldkitchen.com":      "Viet World Kitchen",

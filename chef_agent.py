@@ -2,6 +2,9 @@
 """
 chef_agent.py -- Find recipes from favorite chefs using Claude as the agent.
 
+Finds healthy dinners (healthy_swaps.MED_RUBRIC is the bar; agent_common.py
+holds the shared prompt, keep gate and loop).
+
 Chefs:
   - Alton Brown (altonbrown.com)
   - Deb Perelman / Smitten Kitchen (smittenkitchen.com)
@@ -29,6 +32,7 @@ import httpx
 from bs4 import BeautifulSoup
 import anthropic
 from dotenv import load_dotenv
+from agent_common import KEEP_RULE, KeepGate, healthy_brief, run_tool_loop
 from yt_utils import enrich_recipe_from_transcript, parse_yt_description, fetch_yt_snippet
 
 load_dotenv(Path(__file__).parent / ".env")
@@ -184,7 +188,7 @@ def search_smittenkitchen(query: str, max_results: int = 10) -> list[dict]:
     return results
 
 
-def _fetch_smittenkitchen(url: str, soup: BeautifulSoup) -> dict:
+def _fetch_smittenkitchen(url: str, soup: BeautifulSoup, raw_html: str = "") -> dict:
     """Parse a Smitten Kitchen recipe via Jetpack Recipe plugin classes."""
     recipe_block = soup.find(class_="jetpack-recipe")
     if not recipe_block:
@@ -210,7 +214,16 @@ def _fetch_smittenkitchen(url: str, soup: BeautifulSoup) -> dict:
     ]
 
     instructions = []
-    dirs_div = recipe_block.find(class_="jetpack-recipe-directions")
+    # Her markup wraps the directions div in stray <p> tags
+    # (<p><div class="jetpack-recipe-directions">step 1</p><p>step 2</div></p>),
+    # so html.parser closes the div after the first paragraph and every later
+    # step is lost (Skillet Turkey Chili came through with 1 of 2 steps, Dec
+    # 2026). Read the block from the raw HTML; the parsed div is the fallback.
+    m = re.search(r'<div class="jetpack-recipe-directions[^"]*">(.*?)</div>', raw_html, re.DOTALL)
+    if m:
+        text = BeautifulSoup(re.sub(r"</?p[^>]*>|<br\s*/?>", "\n", m.group(1)), "html.parser").get_text()
+        instructions = [ln.strip() for ln in text.splitlines() if ln.strip()]
+    dirs_div = None if instructions else recipe_block.find(class_="jetpack-recipe-directions")
     if dirs_div:
         for line in dirs_div.get_text(separator="\n", strip=True).splitlines():
             line = line.strip()
@@ -418,7 +431,7 @@ def fetch_recipe(url: str) -> dict:
 
     # Site-specific parsers
     if "smittenkitchen.com" in url:
-        return _fetch_smittenkitchen(url, soup)
+        return _fetch_smittenkitchen(url, soup, resp.text)
     if "chetnamakan.co.uk" in url:
         return _fetch_chetnamakan(url, soup)
     if "youtube.com" in url or "youtu.be" in url:
@@ -654,111 +667,69 @@ TOOLS = [
     },
 ]
 
-SYSTEM = """You are a recipe finder covering favorite chefs and food writers. Your job is to search for recipes and return what you find — you do NOT save anything. The user decides what to keep.
+_LIGHTER = """  - American / technique → roasted or broiled fish with vegetables, sheet-pan dinners, turkey chili or meatballs, grain bowls, brothy bean and vegetable soups, main-dish salads with fish, shrimp or beans
+  - Smitten Kitchen → her many vegetable-and-legume dinners, lentil and chickpea stews, big salads that are a meal
+  - Kenji → stir-fries with lots of vegetables, steamed or roasted fish, bean dishes; skip burgers, smash burgers, steaks, fried chicken and cheese-heavy pasta
+  - Chetna Makan → one-pan fish or vegetable curries, dals"""
+
+SYSTEM = f"""{healthy_brief(
+    wanted="fish and shrimp, turkey, beans and lentils, sheet-pan and one-pan dinners heavy on vegetables, main-dish salads.",
+    lighter=_LIGHTER,
+)}
+
+You search and fetch recipes from favorite chefs and food writers; you do NOT save anything.
 
 Available sources:
 - Alton Brown (altonbrown.com) — use search_altonbrown. All cuisines, strong on American classics and technique.
-- Deb Perelman / Smitten Kitchen (smittenkitchen.com) — use search_smittenkitchen. Broad cuisines, home-cook focus.
+- Deb Perelman / Smitten Kitchen (smittenkitchen.com) — use search_smittenkitchen. Broad cuisines, home-cook focus, lots of vegetable-forward dinners.
 - Chetna Makan (chetnamakan.co.uk) — use search_chetnamakan. Indian cuisine and British/Indian fusion.
-- J. Kenji López-Alt (YouTube) — use search_kenji. Technique-driven home cooking; strong on burgers, steaks, pasta, stir-fries, Asian-American. Recipe content extracted from video transcript.
+- J. Kenji López-Alt (YouTube) — use search_kenji. Technique-driven home cooking. Recipe content is extracted from the video description or transcript, so many videos have none -- skip those.
 
 Rules:
 - Only fetch URLs returned by search tools. Never guess or construct URLs.
-- If the user names a specific chef (Alton, Alton Brown, Deb, Smitten Kitchen, Chetna, Chetna Makan, Kenji, Kenji Lopez-Alt), restrict to that source only. Otherwise search all sources.
-- If the user asks for a specific cuisine, use your knowledge to search for dish names from that cuisine rather than searching the cuisine name itself. Example: for "Indian chicken dish" search for "butter chicken", "tikka masala", "chicken biryani", not "Indian chicken".
-- Aim to find 3-5 valid recipes (with ingredients and instructions) per request. Skip results with errors or missing content.
-- When extracting ingredients, mark optional items, garnishes, or "for serving" additions with an "(optional)" prefix — e.g. "(optional) lemon wedges for serving".
-- In your final summary, note the source chef and likely cuisine for each recipe found."""
+- If the user names a specific chef (Alton, Alton Brown, Deb, Smitten Kitchen, Chetna, Chetna Makan, Kenji, Kenji Lopez-Alt), restrict to that source only. Otherwise search at least 2 sources.
+- If the user asks for a specific cuisine, use your knowledge to search for dish names from that cuisine rather than the cuisine name itself.
+- Aim for 3-5 valid recipes with full ingredients and instructions per request; try another source or query if a search comes back thin. Skip results with errors or missing content.
+{KEEP_RULE}
+- In your final summary, note the source chef and likely cuisine for each recipe kept."""
 
-_CACHED_SYSTEM = [{"type": "text", "text": SYSTEM, "cache_control": {"type": "ephemeral"}}]
-_CACHED_TOOLS = [*TOOLS[:-1], {**TOOLS[-1], "cache_control": {"type": "ephemeral"}}]
+_SEARCHES = {
+    "search_altonbrown": ("Alton Brown", search_altonbrown, 10),
+    "search_smittenkitchen": ("Smitten Kitchen", search_smittenkitchen, 10),
+    "search_chetnamakan": ("Chetna Makan", search_chetnamakan, 10),
+    "search_kenji": ("Kenji", search_kenji, 8),
+}
 
 
 def run_agent(user_request: str) -> list[dict]:
-    messages = [{"role": "user", "content": user_request}]
-    print(f"\nSearching: {user_request}\n")
+    gate = KeepGate()
 
-    found_recipes = []
-    chetna_recipes: list[dict] = []  # Chetna Makan uses metric measurements
+    def handle(name: str, inp: dict):
+        if name in _SEARCHES:
+            label, fn, default_max = _SEARCHES[name]
+            print(f"  [{label}] Searching: {inp['query']!r}")
+            return fn(inp["query"], inp.get("max_results", default_max))
+        if name == "fetch_recipe":
+            print(f"  Fetching: {inp['url']}")
+            result = fetch_recipe(inp["url"])
+            if "error" in result:
+                print(f"  Error: {result['error']}")
+                return result
+            time_str = result.get("time", "")
+            print(f"  Got: {result.get('title', 'unknown')}" + (f" ({time_str})" if time_str else ""))
+            if result.get("ingredients") and result.get("instructions"):
+                if not result.get("source"):
+                    result["source"] = _source_label(result["url"])
+                if not result.get("cuisine"):
+                    result["cuisine"] = _cuisine_from_url(result["url"])
+                gate.stage(result)
+            return result
+        return None
 
-    while True:
-        response = client.messages.create(
-            model="claude-opus-4-7",
-            max_tokens=4096,
-            thinking={"type": "adaptive"},
-            system=_CACHED_SYSTEM,
-            tools=_CACHED_TOOLS,
-            messages=messages,
-        )
+    found_recipes = run_tool_loop(client, SYSTEM, TOOLS, user_request, handle, gate)
 
-        if response.stop_reason == "end_turn":
-            for block in response.content:
-                if hasattr(block, "text") and block.text:
-                    print(block.text)
-            break
-
-        if response.stop_reason != "tool_use":
-            print(f"Unexpected stop reason: {response.stop_reason}")
-            break
-
-        messages.append({"role": "assistant", "content": response.content})
-        tool_results = []
-
-        for block in response.content:
-            if block.type != "tool_use":
-                continue
-
-            name, inp = block.name, block.input
-
-            if name == "search_altonbrown":
-                print(f"  [Alton Brown] Searching: {inp['query']!r}")
-                result = search_altonbrown(inp["query"], inp.get("max_results", 10))
-                print(f"  Found {len(result)} result(s)")
-
-            elif name == "search_smittenkitchen":
-                print(f"  [Smitten Kitchen] Searching: {inp['query']!r}")
-                result = search_smittenkitchen(inp["query"], inp.get("max_results", 10))
-                print(f"  Found {len(result)} result(s)")
-
-            elif name == "search_chetnamakan":
-                print(f"  [Chetna Makan] Searching: {inp['query']!r}")
-                result = search_chetnamakan(inp["query"], inp.get("max_results", 10))
-                print(f"  Found {len(result)} result(s)")
-
-            elif name == "search_kenji":
-                print(f"  [Kenji] Searching: {inp['query']!r}")
-                result = search_kenji(inp["query"], inp.get("max_results", 8))
-                print(f"  Found {len(result)} result(s)")
-
-            elif name == "fetch_recipe":
-                print(f"  Fetching: {inp['url']}")
-                result = fetch_recipe(inp["url"])
-                if "error" in result:
-                    print(f"  Error: {result['error']}")
-                else:
-                    time_str = result.get("time", "")
-                    title = result.get("title", "unknown")
-                    print(f"  Got: {title}" + (f" ({time_str})" if time_str else ""))
-                    if result.get("ingredients") and result.get("instructions"):
-                        if not result.get("source"):
-                            result["source"] = _source_label(result["url"])
-                        if not result.get("cuisine"):
-                            result["cuisine"] = _cuisine_from_url(result["url"])
-                        found_recipes.append(result)
-                        if "chetnamakan.co.uk" in result["url"]:
-                            chetna_recipes.append(result)
-
-            else:
-                result = {"error": f"Unknown tool: {name}"}
-
-            tool_results.append({
-                "type": "tool_result",
-                "tool_use_id": block.id,
-                "content": json.dumps(result),
-            })
-
-        messages.append({"role": "user", "content": tool_results})
-
+    # Chetna Makan uses metric measurements
+    chetna_recipes = [r for r in found_recipes if "chetnamakan.co.uk" in r["url"]]
     if chetna_recipes:
         print(f"Converting measurements in {len(chetna_recipes)} Chetna Makan recipe(s)...")
         _convert_measurements_batch(chetna_recipes)

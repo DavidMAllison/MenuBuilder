@@ -10,14 +10,14 @@ A personal meal planning system built around real family constraints — health 
 - **Calendar integration**: Adds dinner events to iCloud Calendar with cook times and recipe links, synced via EventKit
 - **Feedback loop**: Tracks which meals the family liked, surfaces family-favorite signals in future candidate scoring
 - **SMS assistant**: Companion WhatsApp bot for querying recipes, meal plans, and inventory from a phone (separate project)
-- **Recipe discovery agents**: Automated agents that source new recipe ideas from regional cuisine sites and named chefs. All agents are accessed through a single orchestrator (`recipe_agent.py` / `recipe` CLI).
+- **Recipe discovery agents**: Automated agents that source new recipe ideas from regional cuisine sites and named chefs. All agents are accessed through a single orchestrator (`recipe_agent.py` / `recipe` CLI). Since Dec 2026 every cuisine agent (Mexican, Chef, Asian, Indian, Italian, Mediterranean) hunts healthy dinners: they share `agent_common.py` -- one Sonnet 5.5 search/fetch loop, a prompt built on `MED_RUBRIC` (main dishes, little chicken, everyday fish, low sodium, mild), round-up/nav search hits dropped, and only recipes the model keeps (`keep_recipe`) are returned and queued.
   - **Mexican** — Pati Jinich, Rick Bayless, Cooking Con Claudia, De Mi Rancho a Tu Cocina (Doña Ángela)
   - **Chef** — Alton Brown, Smitten Kitchen (Deb Perelman), Chetna Makan, J. Kenji López-Alt (YouTube)
-  - **Asian** — Just One Cookbook (Japanese), Maangchi (Korean), Hot Thai Kitchen (Thai), Viet World Kitchen (Vietnamese), Woks of Life (Chinese)
+  - **Asian** — Just One Cookbook (Japanese), Korean Bapsang (Korean; replaced Maangchi, which 403s everything), Hot Thai Kitchen (Thai), Viet World Kitchen (Vietnamese), Woks of Life (Chinese)
   - **Indian** — Indian Healthy Recipes, Hebbars Kitchen, Chetna Makan, Kannamma Cooks (South Indian/Tamil), Ranveer Brar, Archana's Kitchen
   - **Italian** — Giallo Zafferano, Cucchiaio d'Argento, Memorie di Angelina (Frank Fariello)
-  - **Mediterranean** — healthy Mediterranean-diet dinners (prompt carries `MED_RUBRIC`, everyday fish, mild): Mediterranean Living (Bill Bradley, RD), Olive Tomato (Elena Paravantes, MS, RD), Dishing Out Health (Jamie Vespa, MS, RD), The Mediterranean Dish, Feasting at Home. Sonnet 5.5; only recipes the model keeps (`keep_recipe`) are queued
-  - **Sites** — Serious Eats (Playwright-based to bypass Cloudflare)
+  - **Mediterranean** — Mediterranean Living (Bill Bradley, RD), Olive Tomato (Elena Paravantes, MS, RD), Dishing Out Health (Jamie Vespa, MS, RD), The Mediterranean Dish, Feasting at Home
+  - **Sites** — Serious Eats. **Broken since Dec 2026**: Serious Eats now serves a bot challenge to every fetch; search still works from a cached sitemap. Not reworked.
   - **ATK** (`atk_agent.py`) — America's Test Kitchen via saved favorites collections. Playwright for paywall auth, httpx + cookies for fetches. Pulls "Try Out", "Sunday Dinner", "Dinners" collections; falls back to top-rated. Accessible as `sync_atk_recipes` MCP tool or `python3 atk_agent.py`.
 - **Sunday auto-generation**: launchd cron fires at 9 AM every Sunday, kicks off a guided SMS workflow — collects last-week feedback, schedule changes, and cuisine preferences before proposing candidates
 - **Variety enforcement**: `suggest_meals.py` scores candidates with a soft repeat-protein penalty (no hard cap), a weekly vegetarian night, cuisine family caps (max 2 per family), and new-recipe pressure (at least 1 recipe not cooked in 6+ weeks)
@@ -54,13 +54,14 @@ recipe_fetch.py               # Shared recipe-page fetch for every intake path (
 send_menu_partner.py          # Send weekly menu to partner for approval via Keanu
 show_inventory.py             # Opens browser with full inventory grouped by category
 recipe_agent.py               # Recipe search orchestrator — single entry point for all agents
-mexican_agent.py              # Mexican recipe sources (Pati Jinich, Rick Bayless, Cooking con Claudia)
-asian_agent.py                # Asian recipe sources (JOC, Maangchi, Hot Thai Kitchen, Viet World Kitchen, Woks of Life)
-indian_agent.py               # Indian recipe sources (Indian Healthy Recipes, Hebbars Kitchen, Chetna Makan, Kannamma Cooks)
+agent_common.py               # Shared by the cuisine agents: AGENT_MODEL, run_tool_loop() (search/fetch/keep loop, 40-turn cap), healthy_brief() (MED_RUBRIC prompt block), clean_results() (drops round-ups/nav hits), KEEP_TOOL/KeepGate
+mexican_agent.py              # Mexican recipe sources (Pati Jinich, Rick Bayless, Mexico in My Kitchen, Cooking con Claudia, De Mi Rancho)
+asian_agent.py                # Asian recipe sources (JOC, Korean Bapsang, Hot Thai Kitchen, Viet World Kitchen, Woks of Life)
+indian_agent.py               # Indian recipe sources (Indian Healthy Recipes, Hebbars Kitchen, Chetna Makan, Kannamma Cooks, Ranveer Brar, Archana's Kitchen)
 chef_agent.py                 # Chef recipe sources (Alton Brown, Smitten Kitchen, Chetna Makan, Kenji López-Alt)
 italian_agent.py              # Italian recipe sources (Giallo Zafferano, Cucchiaio, Memorie di Angelina)
-mediterranean_agent.py        # Healthy Mediterranean-diet agent: 5 dietitian/Med-specialist sources, honest httpx User-Agent, round-up titles skipped, keep_recipe tool
-sites_agent.py                # Cross-cuisine sites (Serious Eats) via Playwright
+mediterranean_agent.py        # Healthy Mediterranean-diet agent: 5 dietitian/Med-specialist sources, honest httpx User-Agent
+sites_agent.py                # Cross-cuisine sites (Serious Eats) -- fetches blocked since Dec 2026, see above
 yt_utils.py                   # Shared YouTube helpers — fetch_transcript(), enrich_recipe_from_transcript(); used by chef_agent and mexican_agent
 recipe_source_patterns.md     # Decision tree for adding new recipe sources — five patterns (website, website+video, YT-description, YT-transcript, paywalled) with extraction technique and routing rules
 atk_agent.py                  # America's Test Kitchen — syncs saved ATK collections into recipe_metadata.json (paywall auth via Playwright, httpx for fetches)

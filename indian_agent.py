@@ -2,6 +2,9 @@
 """
 indian_agent.py -- Find Indian recipes using Claude.
 
+Finds healthy dinners (healthy_swaps.MED_RUBRIC is the bar; agent_common.py
+holds the shared prompt, keep gate and loop).
+
 Sources:
   - indianhealthyrecipes.com  (Swasthi Shreekanth -- North/South Indian)
   - hebbarskitchen.com         (Hebbars Kitchen -- general Indian; note: some recipes
@@ -30,6 +33,8 @@ from pathlib import Path
 import httpx
 from bs4 import BeautifulSoup
 import anthropic
+
+from agent_common import KEEP_RULE, KeepGate, healthy_brief, run_tool_loop
 
 if not os.environ.get("ANTHROPIC_API_KEY"):
     env_path = Path.home() / "projects/personal/sms-assistant/.env"
@@ -569,8 +574,16 @@ def fetch_recipe(url: str) -> dict:
 
             return result
 
-    # Fallback: Chetna Makan HTML scraper
+    # Fallback: Chetna Makan HTML scraper. chef_agent's parser reads her
+    # current "<strong>Ingredients</strong> / <strong>Method</strong>" layout
+    # (and finds her YouTube video); the older parser below returned no
+    # ingredients on current posts (Dec 2026), so it's only a fallback now.
     if "chetnamakan.co.uk" in url:
+        from chef_agent import _fetch_chetnamakan
+        result = _fetch_chetnamakan(url, soup)
+        if result.get("ingredients") and result.get("instructions"):
+            result["cuisine"] = result.get("cuisine") or "Indian"
+            return result
         return _fetch_chetna_html(soup, url)
 
     title_el = soup.find("h1")
@@ -815,142 +828,82 @@ TOOLS = [
     },
 ]
 
-SYSTEM = """You are an Indian recipe finder covering North Indian, South Indian, British-Indian, Tamil, and Mughlai cuisines. Your job is to search for recipes and return what you find — you do NOT save anything. The user decides what to keep.
+_LIGHTER = """  - North Indian → chana masala, rajma, dal tadka, palak with chickpeas or tofu instead of paneer, tandoori fish or chicken (yogurt marinade, baked or grilled), chicken tikka (not tikka masala with cream)
+  - South Indian → sambar, rasam with a lentil main, tamarind fish curry, lemon rice with dal, poriyal alongside a dal or fish main
+  - Coastal (Kerala, Goan, Bengali) → meen curry, Goan fish curry or prawn masala with light coconut milk, macher jhol
+  - British-Indian / family style (Chetna Makan) → one-pan fish or vegetable curries, lighter weeknight dals
+  - Skip butter chicken, korma, malai or makhani dishes, lamb or mutton biryani, nihari, pakora, samosa and other fried snacks; paneer-heavy dishes only if paneer can be swapped for tofu or chickpeas.
+  - Most Indian dishes can be made mild by cutting the green chili and chili powder -- that's fine, keep them."""
+
+SYSTEM = f"""{healthy_brief(
+    wanted="dal and chickpea dinners, fish and shrimp curries, tandoori-style baked fish, vegetable-heavy curries with a legume or lean protein.",
+    lighter=_LIGHTER,
+)}
+
+You search and fetch Indian recipes (North Indian, South Indian, British-Indian, Tamil, coastal); you do NOT save anything.
 
 Available sources:
-- indianhealthyrecipes.com (North/South Indian, mainstream restaurant dishes) — use search_indianhealthyrecipes
-- hebbarskitchen.com (general Indian, street food, sweets, snacks) — use search_hebbarskitchen
+- indianhealthyrecipes.com (North/South Indian, mainstream dishes) — use search_indianhealthyrecipes
+- hebbarskitchen.com (general Indian, lots of vegetarian) — use search_hebbarskitchen
 - chetnamakan.co.uk (British-Indian, lighter family cooking, Chetna Makan) — use search_chetnamakan
 - kannammacooks.com (South Indian / Tamil / Chettinad) — use search_kannammacooks
-- ranveerbrar.com (North Indian / Mughlai / restaurant-style, Ranveer Brar) — use search_ranveerbrar
-- archanaskitchen.com (broad Indian, 8000+ recipes, all regions) — use search_archanaskitchen
+- ranveerbrar.com (North Indian / restaurant-style, Ranveer Brar) — use search_ranveerbrar
+- archanaskitchen.com (broad Indian, 8000+ recipes, all regions, many healthy variants) — use search_archanaskitchen
 
 Routing rules:
 - Apply culinary knowledge to route — do not rely on keywords alone.
-- North Indian / restaurant-style (butter chicken, dal makhani, korma, paneer tikka) → search_indianhealthyrecipes + search_ranveerbrar
-- Mughlai / royal / kebabs (nihari, haleem, seekh kebab, biryani) → search_ranveerbrar + search_indianhealthyrecipes
-- South Indian / Tamil / Chettinad (rasam, sambar, dosa, idli, chettinad chicken, poriyal) → search_kannammacooks, optionally also search_indianhealthyrecipes
-- British-Indian / lighter / accessible (family curry, easy Indian weeknight) → search_chetnamakan
-- Street food / snacks / sweets (pav bhaji, vada, pakora, halwa, kheer, ladoo) → search_hebbarskitchen
-- Kerala / Goan / fish curry → search_indianhealthyrecipes + search_kannammacooks
-- Broad / general / regional queries → search_archanaskitchen (large collection covers everything)
+- Dals, chana, rajma, everyday curries → search_indianhealthyrecipes + search_hebbarskitchen
+- Lighter one-pan family curries → search_chetnamakan
+- South Indian / Tamil / fish curries → search_kannammacooks, optionally also search_indianhealthyrecipes
+- Kerala / Goan / fish or prawn curry → search_indianhealthyrecipes + search_kannammacooks
+- Broad / regional / "healthy" queries → search_archanaskitchen
 - "Indian" or general query → search 2-3 most relevant sources
-- Multi-style request → search all relevant sources
-
-Cuisine reference (use your knowledge to extend):
-- North Indian: butter chicken (murgh makhani), dal makhani, palak paneer, biryani, chole, rajma, aloo gobi, korma, rogan josh, tikka masala, sarson ka saag, pav bhaji
-- South Indian: rasam, sambar, idli, dosa, appam, uttapam, pongal, chettinad chicken, kootu, poriyal, avial, bisi bele bath, lemon rice
-- Tamil/Chettinad: chettinad curry, kuzhambu, kozhukattai, puttu, tamarind rice, kavuni arisi
-- Mughlai: biryani, kebab, nihari, haleem, shahi tukda, sheermal
-- Snacks/street food: samosa, pakora, chaat, vada, bhel puri, kachori, jalebi
-- Sweets: gulab jamun, halwa, kheer, barfi, ladoo, rasgulla, payasam
 
 Rules:
 - Only fetch URLs returned by search tools. Never guess or construct URLs.
-- Aim for 3-5 valid recipes (with ingredients and instructions) per request.
+- Aim for 3-5 valid recipes with full ingredients and instructions per request; try another source or query if a search comes back thin.
 - Skip pages that return errors or have no extractable content.
 - Search with specific dish names or ingredients — not vague terms like "Indian recipe."
-- For general/ambiguous queries: search 2-3 sources using dish terms natural to each source.
-- When extracting ingredients, mark optional items, garnishes, or "for serving" additions with an "(optional)" prefix — e.g. "(optional) fresh cilantro for garnish".
-- At the end, print a brief plain-text summary of what you found."""
+{KEEP_RULE}
+- At the end, write a brief plain-text summary of what you found."""
 
-_CACHED_SYSTEM = [{"type": "text", "text": SYSTEM, "cache_control": {"type": "ephemeral"}}]
-_CACHED_TOOLS = [*TOOLS[:-1], {**TOOLS[-1], "cache_control": {"type": "ephemeral"}}]
+_SEARCHES = {
+    "search_indianhealthyrecipes": ("Indian Healthy Recipes", search_indianhealthyrecipes, 12),
+    "search_hebbarskitchen": ("Hebbars Kitchen", search_hebbarskitchen, 12),
+    "search_chetnamakan": ("Chetna Makan", search_chetnamakan, 10),
+    "search_kannammacooks": ("Kannamma Cooks", search_kannammacooks, 12),
+    "search_ranveerbrar": ("Ranveer Brar", search_ranveerbrar, 10),
+    "search_archanaskitchen": ("Archana's Kitchen", search_archanaskitchen, 10),
+}
+_METRIC_SOURCES = ("ranveerbrar.com", "chetnamakan.co.uk")  # metric measurements
 
 
 def run_agent(user_request: str) -> list[dict]:
-    messages = [{"role": "user", "content": user_request}]
-    print(f"\nSearching: {user_request}\n")
+    gate = KeepGate()
 
-    found_recipes = []
-    metric_source_recipes: list[dict] = []  # Ranveer Brar + Chetna Makan — metric measurements
+    def handle(name: str, inp: dict):
+        if name in _SEARCHES:
+            label, fn, default_max = _SEARCHES[name]
+            print(f"  [{label}] Searching: {inp['query']!r}")
+            return fn(inp["query"], inp.get("max_results", default_max))
+        if name == "fetch_recipe":
+            print(f"  Fetching: {inp['url']}")
+            result = fetch_recipe(inp["url"])
+            if "error" in result:
+                print(f"  Error: {result['error']}")
+                return result
+            time_str = _iso_to_human(result.get("total_time") or result.get("cook_time", ""))
+            result["time"] = time_str
+            print(f"  Got: {result.get('title', 'unknown')}" + (f" ({time_str})" if time_str else ""))
+            if result.get("ingredients") and result.get("instructions"):
+                result["source"] = _source_label(result["url"])
+                gate.stage(result)
+            return result
+        return None
 
-    while True:
-        response = client.messages.create(
-            model="claude-opus-4-7",
-            max_tokens=4096,
-            thinking={"type": "adaptive"},
-            system=_CACHED_SYSTEM,
-            tools=_CACHED_TOOLS,
-            messages=messages,
-        )
+    found_recipes = run_tool_loop(client, SYSTEM, TOOLS, user_request, handle, gate)
 
-        if response.stop_reason == "end_turn":
-            for block in response.content:
-                if hasattr(block, "text") and block.text:
-                    print(block.text)
-            break
-
-        if response.stop_reason != "tool_use":
-            print(f"Unexpected stop reason: {response.stop_reason}")
-            break
-
-        messages.append({"role": "assistant", "content": response.content})
-        tool_results = []
-
-        for block in response.content:
-            if block.type != "tool_use":
-                continue
-
-            name, inp = block.name, block.input
-
-            if name == "search_indianhealthyrecipes":
-                print(f"  [Indian Healthy Recipes] Searching: {inp['query']!r}")
-                result = search_indianhealthyrecipes(inp["query"], inp.get("max_results", 12))
-                print(f"  Found {len(result)} result(s)")
-
-            elif name == "search_hebbarskitchen":
-                print(f"  [Hebbars Kitchen] Searching: {inp['query']!r}")
-                result = search_hebbarskitchen(inp["query"], inp.get("max_results", 12))
-                print(f"  Found {len(result)} result(s)")
-
-            elif name == "search_chetnamakan":
-                print(f"  [Chetna Makan] Searching: {inp['query']!r}")
-                result = search_chetnamakan(inp["query"], inp.get("max_results", 10))
-                print(f"  Found {len(result)} result(s)")
-
-            elif name == "search_kannammacooks":
-                print(f"  [Kannamma Cooks] Searching: {inp['query']!r}")
-                result = search_kannammacooks(inp["query"], inp.get("max_results", 12))
-                print(f"  Found {len(result)} result(s)")
-
-            elif name == "search_ranveerbrar":
-                print(f"  [Ranveer Brar] Searching: {inp['query']!r}")
-                result = search_ranveerbrar(inp["query"], inp.get("max_results", 10))
-                print(f"  Found {len(result)} result(s)")
-
-            elif name == "search_archanaskitchen":
-                print(f"  [Archana's Kitchen] Searching: {inp['query']!r}")
-                result = search_archanaskitchen(inp["query"], inp.get("max_results", 10))
-                print(f"  Found {len(result)} result(s)")
-
-            elif name == "fetch_recipe":
-                print(f"  Fetching: {inp['url']}")
-                result = fetch_recipe(inp["url"])
-                if "error" in result:
-                    print(f"  Error: {result['error']}")
-                else:
-                    time_str = _iso_to_human(result.get("total_time") or result.get("cook_time", ""))
-                    result["time"] = time_str
-                    title = result.get("title", "unknown")
-                    print(f"  Got: {title}" + (f" ({time_str})" if time_str else ""))
-                    if result.get("ingredients") and result.get("instructions"):
-                        result["source"] = _source_label(result["url"])
-                        found_recipes.append(result)
-                        if any(s in result["url"] for s in ("ranveerbrar.com", "chetnamakan.co.uk")):
-                            metric_source_recipes.append(result)
-
-            else:
-                result = {"error": f"Unknown tool: {name}"}
-
-            tool_results.append({
-                "type": "tool_result",
-                "tool_use_id": block.id,
-                "content": json.dumps(result),
-            })
-
-        messages.append({"role": "user", "content": tool_results})
-
+    metric_source_recipes = [r for r in found_recipes if any(d in r["url"] for d in _METRIC_SOURCES)]
     if metric_source_recipes:
         print(f"Converting measurements in {len(metric_source_recipes)} Indian recipe(s)...")
         _convert_measurements_batch(metric_source_recipes)

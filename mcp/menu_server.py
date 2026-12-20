@@ -702,6 +702,8 @@ _SOURCE_CUISINE_ALIASES: list[tuple[str, str]] = [
     ("deb perelman",              "American"),
     ("kenji",                     "American"),
     ("maangchi",                  "Korean"),
+    ("korean bapsang",            "Korean"),
+    ("koreanbapsang",             "Korean"),
     ("hot thai kitchen",          "Thai"),
     ("hot thai",                  "Thai"),
     ("woks of life",              "Chinese"),

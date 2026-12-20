@@ -37,6 +37,7 @@ DOMAIN_AGENT = {
     "thewoksoflife.com":           "asian_agent",
     "www.justonecookbook.com":     "asian_agent",
     "www.maangchi.com":            "asian_agent",
+    "www.koreanbapsang.com":       "asian_agent",
     "smittenkitchen.com":          "chef_agent",
     "chetnamakan.co.uk":           "chef_agent",
     "www.chetnamakan.co.uk":       "chef_agent",  # alias

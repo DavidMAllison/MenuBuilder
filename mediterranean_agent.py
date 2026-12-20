@@ -31,7 +31,7 @@ import httpx
 from bs4 import BeautifulSoup
 import anthropic
 
-from healthy_swaps import MED_RUBRIC
+from agent_common import KEEP_RULE, KeepGate, healthy_brief, is_recipe_title, run_tool_loop
 
 if not os.environ.get("ANTHROPIC_API_KEY"):
     env_path = Path.home() / "projects/personal/sms-assistant/.env"
@@ -98,19 +98,8 @@ def _extract_video_url(item: dict) -> str:
 # against its sitemap instead.
 # ---------------------------------------------------------------------------
 
-# Titles that are articles or round-ups, not one recipe -- fetching them finds
-# no Recipe schema and wastes a turn ("15 Easy Baked Salmon Recipes", "The
-# Best Fish to Eat: What You Need to Know", "35+ Healthy Lentil Recipes").
-_NOT_A_RECIPE = re.compile(
-    r"^\s*\d+\+?\s|\brecipes\b|\bideas\b|what you need|\bguide\b|shopping list|"
-    r"\bbenefits\b|\bdiet (?:and|for|vs)\b|\bmeal plan\b|\bvs\.?\s",
-    re.IGNORECASE,
-)
+# Round-ups and articles are dropped by agent_common.is_recipe_title().
 _SKIP_PATH = re.compile(r"/(?:category|tag|author|page|recipe-index|about|contact)/")
-
-
-def is_recipe_title(title: str) -> bool:
-    return bool(title) and not _NOT_A_RECIPE.search(title)
 
 
 def _wp_search(domain: str, query: str, max_results: int = 10) -> list[dict]:
@@ -349,20 +338,6 @@ TOOLS = [
     *({"name": name, "description": desc, "input_schema": _SEARCH_SCHEMA}
       for name, (_fn, _label, desc) in SOURCES.items()),
     {
-        "name": "keep_recipe",
-        "description": (
-            "Keep a fetched recipe that clears the bar (as written, or with small swaps). "
-            "Only kept recipes are saved; anything fetched but not kept is discarded."
-        ),
-        "input_schema": {
-            "type": "object",
-            "properties": {
-                "url": {"type": "string", "description": "URL of a recipe you fetched with fetch_recipe"},
-            },
-            "required": ["url"],
-        },
-    },
-    {
         "name": "fetch_recipe",
         "description": (
             "Fetch a recipe page and extract title, ingredients, instructions, and timing. "
@@ -378,120 +353,55 @@ TOOLS = [
     },
 ]
 
-SYSTEM = f"""You find healthy Mediterranean-diet DINNERS for a family of four (two adults managing cholesterol and blood pressure, two kids who don't like spicy food). Search and fetch; you do NOT save anything.
-
-Sources (all run by dietitians or Mediterranean specialists):
-{chr(10).join(f"- {name}: {desc}" for name, (_fn, _label, desc) in SOURCES.items())}
-
-Every recipe you fetch must clear this bar:
-{MED_RUBRIC}
-
-What to fetch:
-- Main dishes only. Skip sides, dips, spreads, breads, breakfasts, desserts, drinks, sauces, and any article or round-up page ("15 Easy...", "What You Need to Know", "...Recipes").
-- The collection already has plenty of chicken. Fetch chicken only when the request names it. Most wanted: main-dish salads and bowls built on fish, shrimp, beans or turkey; white fish; turkey; shrimp; legume dinners.
-- Everyday supermarket ingredients. Fish: cod, tilapia, haddock, pollock, flounder, salmon, trout, canned tuna, shrimp. Skip Chilean sea bass, halibut, swordfish, whole fish, octopus and live shellfish, and dishes that need a specialty store.
-- Mild, or heat that's easy to leave out. Weeknight dishes (about an hour or less of active time) preferred.
-- Translate a cuisine into lighter dishes before searching:
-  - Greek → baked fish (psari plaki), shrimp saganaki, gigantes, horiatiki with chickpeas or tuna, chicken souvlaki
+_LIGHTER = """  - Greek → baked fish (psari plaki), shrimp saganaki, gigantes, horiatiki with chickpeas or tuna, chicken souvlaki
   - Levantine → fattoush with chickpeas or chicken, mujaddara, samke harra (spiced baked fish), lentil soup
   - Turkish → turkey kofta, mercimek corbasi, imam bayildi
   - Moroccan → fish tagine, chicken tagine, chermoula fish, harira
   - Spanish → bacalao a la riojana (cod with peppers), garbanzos with spinach
-  - Italian → acqua pazza, pasta e ceci, white beans and greens
+  - Italian → acqua pazza, pasta e ceci, white beans and greens"""
+
+SYSTEM = f"""{healthy_brief(
+    wanted="main-dish salads and bowls built on fish, shrimp, beans or turkey; white fish; turkey; shrimp; legume dinners.",
+    lighter=_LIGHTER,
+)}
+
+You search and fetch Mediterranean-diet recipes; you do NOT save anything.
+
+Sources (all run by dietitians or Mediterranean specialists):
+{chr(10).join(f"- {name}: {desc}" for name, (_fn, _label, desc) in SOURCES.items())}
 
 Rules:
 - Only fetch URLs returned by search tools. Never guess or construct URLs.
 - Aim for 3-5 valid recipes with full ingredients and instructions per request; try another source or query if a search comes back thin.
 - Skip pages that return errors or have no ingredients/instructions.
-- After fetching, call keep_recipe for each recipe that qualifies (as written or with small swaps). Don't keep the rest -- fetched recipes you don't keep are discarded.
+{KEEP_RULE}
 - At the end, write a brief plain-text summary of what you found."""
-
-_CACHED_SYSTEM = [{"type": "text", "text": SYSTEM, "cache_control": {"type": "ephemeral"}}]
-_CACHED_TOOLS = [*TOOLS[:-1], {**TOOLS[-1], "cache_control": {"type": "ephemeral"}}]
 
 
 def run_agent(user_request: str) -> list[dict]:
-    messages = [{"role": "user", "content": user_request}]
-    print(f"\nSearching: {user_request}\n")
+    gate = KeepGate()
 
-    found_recipes = []
-    # Fetched pages wait here; only the ones the model keeps (keep_recipe) are
-    # queued. Before Dec 2026 every successful fetch was queued, so recipes the
-    # model itself rejected (a prosciutto-and-salami panzanella) reached the
-    # menu site's New view.
-    fetched: dict[str, dict] = {}
+    def handle(name: str, inp: dict):
+        if name in SOURCES:
+            fn, label, _desc = SOURCES[name]
+            print(f"  [{label}] Searching: {inp['query']!r}")
+            return fn(inp["query"], inp.get("max_results", 10))
+        if name == "fetch_recipe":
+            print(f"  Fetching: {inp['url']}")
+            result = fetch_recipe(inp["url"])
+            if "error" in result:
+                print(f"  Error: {result['error']}")
+                return result
+            time_str = _iso_to_human(result.get("total_time") or result.get("cook_time", ""))
+            result["time"] = time_str
+            print(f"  Got: {result.get('title', 'unknown')}" + (f" ({time_str})" if time_str else ""))
+            if result.get("ingredients") and result.get("instructions"):
+                result["source"] = _source_label(result["url"])
+                gate.stage(result)
+            return result
+        return None
 
-    while True:
-        response = client.messages.create(
-            model="claude-sonnet-5-5",
-            max_tokens=4096,
-            thinking={"type": "adaptive"},
-            system=_CACHED_SYSTEM,
-            tools=_CACHED_TOOLS,
-            messages=messages,
-        )
-
-        if response.stop_reason == "end_turn":
-            for block in response.content:
-                if hasattr(block, "text") and block.text:
-                    print(block.text)
-            break
-
-        if response.stop_reason != "tool_use":
-            print(f"Unexpected stop reason: {response.stop_reason}")
-            break
-
-        messages.append({"role": "assistant", "content": response.content})
-        tool_results = []
-
-        for block in response.content:
-            if block.type != "tool_use":
-                continue
-
-            name, inp = block.name, block.input
-
-            if name in SOURCES:
-                fn, label, _desc = SOURCES[name]
-                print(f"  [{label}] Searching: {inp['query']!r}")
-                result = fn(inp["query"], inp.get("max_results", 10))
-                print(f"  Found {len(result)} result(s)")
-
-            elif name == "fetch_recipe":
-                print(f"  Fetching: {inp['url']}")
-                result = fetch_recipe(inp["url"])
-                if "error" in result:
-                    print(f"  Error: {result['error']}")
-                else:
-                    time_str = _iso_to_human(result.get("total_time") or result.get("cook_time", ""))
-                    result["time"] = time_str
-                    title = result.get("title", "unknown")
-                    print(f"  Got: {title}" + (f" ({time_str})" if time_str else ""))
-                    if result.get("ingredients") and result.get("instructions"):
-                        result["source"] = _source_label(result["url"])
-                        fetched[result["url"].rstrip("/")] = result
-
-            elif name == "keep_recipe":
-                key = inp["url"].rstrip("/")
-                recipe = fetched.get(key)
-                if recipe is None:
-                    result = {"error": "Not a fetched recipe -- fetch_recipe it first (full ingredients and steps)."}
-                elif any(r is recipe for r in found_recipes):
-                    result = {"ok": True, "note": "already kept"}
-                else:
-                    found_recipes.append(recipe)
-                    print(f"  Kept: {recipe.get('title', key)}")
-                    result = {"ok": True, "kept": recipe.get("title", key)}
-
-            else:
-                result = {"error": f"Unknown tool: {name}"}
-
-            tool_results.append({
-                "type": "tool_result",
-                "tool_use_id": block.id,
-                "content": json.dumps(result),
-            })
-
-        messages.append({"role": "user", "content": tool_results})
+    found_recipes = run_tool_loop(client, SYSTEM, TOOLS, user_request, handle, gate)
 
     existing = []
     if RESULTS_PATH.exists():

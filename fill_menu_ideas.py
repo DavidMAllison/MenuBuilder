@@ -104,90 +104,86 @@ client = anthropic.Anthropic()
 
 # Query pools per agent — one is picked randomly each run for variety.
 # Specific dish names / ingredients work better than broad terms on most sites.
-# Health filtering happens at menu planning, not here — include indulgent too.
+# Healthy-pool build-up (Dec 2026): every cuisine agent now hunts healthy
+# dinners (agent_common.healthy_brief, MED_RUBRIC is the bar), and these pools
+# aim at the collection's gaps -- fish, shrimp, turkey, beans/lentils and
+# main-dish salads -- not more chicken. The one cheat night a week is covered by
+# the existing collection.
 QUERY_POOLS = {
     "mexican": [
-        "cochinita pibil",
-        "mole negro chicken",
-        "Veracruz fish",
-        "carne asada tacos",
-        "chiles en nogada",
-        "pozole rojo",
-        "birria",
-        "rajas con crema",        # vegetarian
-        "poc chuc",
+        "pescado a la veracruzana",
+        "grilled fish tacos",
         "shrimp tacos",
+        "caldo de camarón",
+        "ceviche",
         "black bean soup",        # vegetarian
-        "picadillo",
-        "chile colorado pork",
-        "calabacitas vegetarian",
+        "enfrijoladas",           # vegetarian
+        "calabacitas",            # vegetarian
+        "turkey picadillo",
+        "albóndigas en caldo",
+        "sopa de lima",
+        "shrimp and corn salad",
+        "pork tenderloin adobo",
     ],
     "asian": [
-        "pork belly braised",
-        "galbi short ribs",
-        "khao soi",
-        "dan dan noodles",
-        "Vietnamese lemongrass pork",
-        "mapo tofu",
-        "pad kra pao",
-        "bun bo hue",
-        "sundubu jjigae",
-        "oyakodon",
-        "lion's head meatballs",
-        "massaman curry",
+        "miso salmon",
+        "steamed fish ginger scallion",
+        "Thai larb",
+        "Vietnamese shrimp noodle bowl",
+        "canh chua fish soup",
+        "ca kho to",
+        "shrimp stir fry vegetables",
         "tofu stir fry",          # vegetarian
-        "japchae",
-        "Vietnamese pork noodle bowl",
-        "Chinese braised lamb",
+        "mapo tofu",              # vegetarian-adaptable
+        "sundubu jjigae",
+        "braised fish Korean",
+        "soba noodle salad",
+        "bibimbap",
+        "goi ga chicken salad",
     ],
     "indian": [
-        "lamb rogan josh",
         "Goan fish curry",
-        "nihari",
-        "Chettinad chicken",
-        "dal makhani",            # vegetarian
-        "lamb biryani",
-        "Kerala prawn curry",
-        "haleem",
-        "Bengali fish curry",
-        "aloo gobi",              # vegetarian
+        "Kerala fish curry",
+        "prawn masala",
+        "tandoori fish",
+        "chana masala",           # vegetarian
+        "dal tadka",              # vegetarian
         "rajma",                  # vegetarian
-        "baingan bharta",         # vegetarian
-        "egg curry South Indian",
-        "mutton seekh kebab",
-        "saag paneer",            # vegetarian
+        "sambar",                 # vegetarian
+        "palak chole",            # vegetarian
+        "masoor dal",             # vegetarian
+        "egg curry",
+        "one pan fish curry",
+        "chickpea salad",         # vegetarian
     ],
     "chef": [
-        "pork tenderloin",
-        "salmon",
-        "lamb shoulder",
-        "braised chicken thighs",
-        "beef short ribs",
+        "roasted cod",
+        "salmon sheet pan",
         "shrimp",
-        "pork chops",
-        "mushroom pasta",         # vegetarian
-        "lentil soup",            # vegetarian
-        "eggplant",               # vegetarian
-        "fish en papillote",
-        "roast chicken",
         "turkey meatballs",
+        "turkey chili",
+        "white bean soup",        # vegetarian
+        "lentil soup",            # vegetarian
+        "chickpea stew",          # vegetarian
+        "fish en papillote",
+        "tuna salad dinner",
+        "grain bowl",
+        "black bean",             # vegetarian
     ],
     "italian": [
-        "pasta carbonara",
-        "ossobuco",
-        "saltimbocca",
-        "ribollita",              # vegetarian
-        "pasta e fagioli",        # vegetarian
-        "chicken cacciatore",
-        "pasta all'amatriciana",
-        "branzino al forno",
-        "polpette al sugo",
-        "pasta e ceci",           # vegetarian
-        "abbacchio alla romana",
-        "risotto ai funghi",      # vegetarian
         "pesce all'acqua pazza",
-        "involtini di carne",
-        "caponata siciliana",     # vegetarian
+        "baccalà alla livornese",
+        "salmone al forno",
+        "gamberi e fagioli",
+        "tonno e fagioli",
+        "pasta e ceci",           # vegetarian
+        "pasta e fagioli",        # vegetarian
+        "ribollita",              # vegetarian
+        "minestrone",             # vegetarian
+        "lenticchie in umido",    # vegetarian
+        "pollo alla cacciatora",
+        "polpette di tacchino",
+        "caponata",               # vegetarian
     ],
     # Healthy-pool build-up (Dec 2026): aimed at the gaps -- main-dish salads
     # and bowls on fish/shrimp/beans/turkey, everyday white fish, turkey,
