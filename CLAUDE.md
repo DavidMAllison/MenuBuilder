@@ -44,8 +44,8 @@
 - **Updates**: Times cooked increments automatically when user reports cooking a meal
 
 ## Weekly Meal Plans
-- Weekly meal plans saved to: `~/Dropbox/LLMContext/cooking/weeklyplan/`
-- Format: Plain text files named `mealplan_YYYY-MM-DD.txt`
+- Weekly meal plans saved to: `/Users/Shared/cooking-state/weeklyplan/`
+- Format: JSON files named `mealplan_YYYY-MM-DD.json`
 - Cloud-based for access on phone
 - **Plan format -- minimal, only what the apps need**:
   ```
@@ -73,11 +73,7 @@
   - Shopping list goes to `shopping_YYYY-MM-DD.csv` only
   - REMINDERS populate calendar event descriptions -- keep them to one line per day
 - **Weekly balance**: 5-6 heart-healthy meals, 1 fun/indulgent meal okay
-- **IMPORTANT - Meal logging before new menu**:
-  - **ALWAYS ask the user to log last week's meals BEFORE generating a new menu**
-  - Prompt: "Which meals did you cook last week? Any you didn't make or didn't enjoy?"
-  - Do NOT skip this step -- it drives `times_cooked` and `last_cooked_date` updates
-  - Gather feedback on new recipes
+- **Meal logging comes before a new menu**: log last week's meals as step 1 of the Menu Generation Workflow describes, before generating anything -- it drives `times_cooked` and `last_cooked_date`.
 - **Historical tracking**: Use `last_cooked_date` in JSON -- do not re-read old plan files to check recency
   - Avoid meals cooked within the last 3 weeks
   - Monitor fried food frequency (max once every 2 weeks)
@@ -160,7 +156,7 @@
 - **If fetch fails**: do NOT add a partial entry. Leave the file in the inbox and ask the user to paste the recipe content.
 
 ### Two paths into recipe_metadata.json
-- **Agent pipeline** (`fill_menu_ideas.py`): automated. Runs cuisine agents → fetches full recipe data → writes results to `/tmp/*_agent_results_{uid}.json` only. Does NOT write to `recipe_metadata.json` or create `.md` files. The Recipe Review UI (`/New` view) is the gate — user reviews cards and clicks **Add to Collection**, which triggers Haiku classification and writes the entry.
+- **Agent pipeline** (`fill_menu_ideas.py`): automated. Runs cuisine agents → fetches full recipe data → writes results to `~/Dropbox/LLMContext/cooking/agent_results/*_agent_results.json` only. Does NOT write to `recipe_metadata.json` or create `.md` files. The Recipe Review UI (`/New` view) is the gate — user reviews cards and clicks **Add to Collection**, which triggers Haiku classification and writes the entry.
 - **Human inbox** (`recipeideas/` folder): always manual. User reviews → confirms → fetch URL → write complete entry to JSON + create `.md` → delete inbox file.
 
 ### Recipe Source Patterns
@@ -225,7 +221,7 @@ When adding a new chef or recipe site, consult **`recipe_source_patterns.md`** i
 0. **Drain SMS feedback queue** -- `python3 ~/projects/personal/MenuBuilder/process_feedback_queue.py`. This reads `/Users/Shared/cooking-state/feedback_queue.json` and appends entries to `feedback_current.json`, then empties the queue. Run this before step 1 so queue feedback is available during meal logging. If the queue is empty, move on. (An hourly LaunchAgent already keeps this drained day-to-day -- this step is a final guarantee of freshness right before meal logging.)
    - Entries with `sentiment: "disliked"` should be flagged during step 1.
    - Entries with `sentiment: "mixed"` should be surfaced for review before including the recipe this week.
-1. **Log last week's meals** -- read `feedback_current.json` and the previous week's `mealplan_YYYY-MM-DD.txt`. Process each meal using these rules:
+1. **Log last week's meals** -- read `feedback_current.json` and the previous week's `mealplan_YYYY-MM-DD.json`. Process each meal using these rules:
    - **`not_cooked` in feedback_current.json** → skip; do not increment times_cooked or last_cooked_date
    - **`disliked` in feedback_current.json** → flag for tombstone discussion (do not auto-delete); confirm with user, then delete `.md` file and set `status: "disliked"` in JSON
    - **First-cook recipe (`times_cooked == 0`) with no feedback entry** → ask: "You tried [recipe] for the first time — what did you think? Keep it in rotation?" Yes → log as cooked. No → tombstone after confirmation.
@@ -234,13 +230,13 @@ When adding a new chef or recipe site, consult **`recipe_source_patterns.md`** i
    - **Do not ask for feedback on established recipes** — if they have something to share they'll bring it up.
 2. **Check schedule** -- read `~/projects/personal/FamilySchedule/schedule.json` and review `weekly_overrides` for the upcoming week. Identify any evening events that run into dinner time — those nights need quick-cook meals (slow cooker, ≤35 min, or leftovers). Ask the user about any one-off changes not yet in the file.
 3. **Run candidate filter** -- `python3 ~/projects/personal/MenuBuilder/suggest_meals.py`. Based on the schedule review in step 2, pass `--quick` for any evenings with late-running events (e.g. `--quick tue,thu`). The script filters by `last_cooked_date`, health balance, protein variety, cuisine variety, and seasonal method. Use its output as the candidate pool -- do not re-scan the JSON manually.
-   - **Budget context**: `suggest_meals.py` already prints this (`BUDGET: ...`) — no separate file read needed. If `suggested_weekly_spend` is low (tight week), prioritize inventory-heavy meals and avoid recipes that require many fresh or specialty ingredients. Mention the budget posture to the user before proposing candidates. (Real file: `/Users/Shared/grocery/grocery_budget_status.json` — the old `~/Dropbox/LLMContext/Personal/` copy is dead, frozen since the GroceryAgent pipeline moved; fixed Aug 4 2026.)
+   - **Budget context**: `suggest_meals.py` already prints this (`BUDGET: ...`) — no separate file read needed. If `suggested_weekly_spend` is low (tight week), prioritize inventory-heavy meals and avoid recipes that require many fresh or specialty ingredients. Mention the budget posture to the user before proposing candidates. (Source file: `/Users/Shared/grocery/grocery_budget_status.json`.)
    - **Thin pool check**: If fewer than 5 candidates or the list is weak on variety, mention it and ask: "The idea pool is light on [cuisine] — want me to run an agent to add some options before we pick?" Do NOT run agents silently or by default. Agents are outside the workflow; they add latency and return unclassified recipes that need metadata before they can be scored.
-4. **Propose recipe names only** -- before presenting, verify the 7-meal list against the Variety Rules above (protein limits, max 2 per cuisine family, at least 1 newer recipe). Adjust candidates if needed, then present. Let user approve/swap before generating.
+4. **Propose recipe names only** -- before presenting, verify the 7-meal list against the Variety Rules below (max 2 per cuisine family, at least 1 newer recipe, salmon at most once). Adjust candidates if needed, then present. Let user approve/swap before generating.
 5. **Send to the partner** -- `python3 ~/projects/personal/MenuBuilder/send_menu_partner.py` (day + meal name, each followed by its recipe link).
    - **SMS link rule**: before the plan is finalized, every recipe name in a text is followed by its recipe URL. Once finalized, the text is only `Plan ready! <review_ui_base_url>` to David and the partner -- the site already lists the week's plan, so no day list or per-recipe links. Note: the site (`.local`) only works on home wifi; Cloudflare Tunnel fix on hold.
 6. **The partner approves** -- wait for her reply in `/Users/Shared/sms-assistant/menu_feedback_response.json`. Apply any changes.
-7. **Generate meal plan** -- save `mealplan_YYYY-MM-DD.txt` (minimal format) + `shopping_YYYY-MM-DD.csv`
+7. **Generate meal plan** -- save `mealplan_YYYY-MM-DD.json` + `shopping_YYYY-MM-DD.csv`
 8. **Run apps** -- `open /Applications/WeeklyShoppingList.app` then `open /Applications/WeeklyMealCalendar.app`
 9. **Send prep guide** -- via Keanu
 
@@ -249,18 +245,18 @@ When adding a new chef or recipe site, consult **`recipe_source_patterns.md`** i
 ### Variety Rules (enforce at step 4 before proposing)
 - **Protein variety** -- intentionally NOT capped (removed Jul 26 2026, see [[bug_candidate_selection_variety_jul26]]/David's explicit call). A hard "max 2 chicken/max 1 other protein" cap was enforced in code, but caused more friction than value (blocked swaps, forced picks toward whatever wasn't capped yet). Protein distribution is left to natural randomness in candidate selection now -- do not re-add a protein cap without checking with David first. **Soft balance added Dec 15 2026 (David approved):** protein groups are read from ingredients (`cs.recipe_protein`), each repeat of a protein in the week adds a +12 score penalty (`REPEAT_PROTEIN_PENALTY`), and one weeknight is reserved for a vegetarian dish. Still no hard cap -- swaps are never blocked.
 - **Cuisine variety** -- max 2 meals from the same cuisine family (Asian, Mexican, Italian, etc.) per week. "Asian" counts as one family — Japanese + Korean + Chinese = 3 Asian meals is too many.
-- **New recipe pressure** -- at least 1 meal per week should be a recipe not cooked in the last 6 weeks, ideally from the `idea` list. Agents (mexican_agent, asian_agent, indian_agent, chef_agent) feed the idea pool between cycles — they don't run during planning. Don't default to the same rotation every week.
-- **Cross-check before proposing** -- before presenting the 7-meal list, verify: no cuisine family appears more than twice, at least 1 is relatively new to the rotation. (No protein check -- see above.)
+- **New recipe pressure** -- at least 1 meal per week should be a recipe not cooked in the last 6 weeks, ideally one with `times_cooked: 0`. The recipe agents (`fill_menu_ideas.py`) feed the pool between cycles — they don't run during planning. Don't default to the same rotation every week.
+- **Cross-check before proposing** -- before presenting the 7-meal list, verify: no cuisine family appears more than twice, at least 1 is relatively new to the rotation, salmon appears at most once. (No other protein check -- see above.)
 
 ### Other Preferences
-- **No duplicate proteins in a week** -- e.g., don't put salmon on two nights
-- **Hoisin-Glazed Pork Tenderloin** -- fine to include now that the recipe pool is large enough to rotate naturally; don't over-represent pork tenderloin but no longer needs a blanket avoid
-- **Incorporate new recipes regularly** -- pull from `times_cooked: 0` entries in recipe_metadata.json (all recipes are now `status: "active"` at intake) for variety
+- **Repeat proteins are soft** -- spread proteins across the week, but a repeat is allowed (the +12 penalty above handles balance). The one hard limit: salmon at most once per week.
+- **Hoisin-Glazed Pork Tenderloin** -- in normal rotation; don't over-represent pork tenderloin
+- **Incorporate new recipes regularly** -- pull from `times_cooked: 0` entries in recipe_metadata.json for variety
 - **Cuisine variety matters** -- aim for zero cuisine repeats across the week when possible
 - **Prefer direct, concise meal plans** -- no verbose notes in the plan file
 - **Coconut Chicken Curry** -- family hit, kids ate the chicken. Good rotation candidate.
 - **Asian Chicken Lettuce Wraps** -- kids liked them. Serve mushrooms on the side, not mixed into the meat. Works well as part of a spread (with wontons, soup dumplings, edamame) rather than standalone.
 - **Lettuce wraps as a component** -- lighter recipes work better when paired with sides as a multi-dish meal
-- **Herb-Marinated Lamb Rib Chops** -- new recipe Feb 2026. Buy double-cut frenched rib chops from Whole Foods. Cooked with herb rub (rosemary/thyme/oregano) + mint-dill sauce + white wine pan jus. First cook.
-- **Pork Chops with White Wine and Herb Pan Sauce** -- new recipe Feb 2026. Good use of fresh herbs and white wine. Simple French technique, weeknight-friendly.
+- **Herb-Marinated Lamb Rib Chops** -- buy double-cut frenched rib chops from Whole Foods. Herb rub (rosemary/thyme/oregano) + mint-dill sauce + white wine pan jus.
+- **Pork Chops with White Wine and Herb Pan Sauce** -- good use of fresh herbs and white wine. Simple French technique, weeknight-friendly.
 - **Vietnamese Lemongrass Chicken Bowl (Bun Ga Nuong)** -- family loved it. ~45 min active. Marinate 30 min to 2 hrs max -- lime in marinade breaks down chicken if left longer. Kids get plain chicken and noodles, skip Nuoc Cham.
