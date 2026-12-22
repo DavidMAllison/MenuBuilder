@@ -209,56 +209,23 @@ QUERY_POOLS = {
         "white beans and greens",
     ],
     "sites": [
-        # Beef
-        "braised short ribs",
-        "smash burger",
-        "pot roast",
-        "beef stew",
-        "brisket",
-        "meatballs",
-        "steak",
-        # Pork
-        "pork shoulder",
-        "pork belly",
-        "pork chops",
-        "spare ribs",
-        # Chicken
-        "roast chicken",
-        "fried chicken",
-        "braised chicken thighs",
-        "chicken wings",
-        # Lamb
-        "lamb chops",
-        "braised lamb shoulder",
-        # Fish
-        "salmon",
-        "halibut",
-        "cod",
-        "sea bass",
-        "tuna steak",
-        # Seafood
-        "shrimp",
-        "scallops",
-        "mussels",
-        "clams",
-        # Vegetarian
-        "shakshuka",              # vegetarian
-        "vegetarian chili",       # vegetarian
-        "risotto",                # vegetarian
-        "mushroom pasta",         # vegetarian
+        # Healthy pool (Dec 22 2026): fish, shrimp, turkey, beans, main-dish
+        # salads -- everyday fish, not splurge cuts.
+        "roasted cod",
+        "salmon sheet pan",
+        "broiled salmon",
+        "poached salmon",
+        "shrimp skillet",
+        "shrimp stir fry",
+        "fish tacos",
+        "turkey meatballs",
+        "turkey chili",
+        "white bean soup",        # vegetarian
         "lentil soup",            # vegetarian
-        "roasted eggplant",       # vegetarian
-        "grain bowl",             # vegetarian
-        # Soups & stews
-        "French onion soup",      # vegetarian
-        "chowder",
-        "ramen",
-        # Cross-cuisine
-        "Thai curry",
-        "tacos",
-        "enchiladas",
-        "fried rice",
-        "grilled fish",
+        "chickpea stew",          # vegetarian
+        "black bean",             # vegetarian
+        "grain bowl",
+        "main dish salad",
     ],
     "atk": [
         "weeknight chicken and fish",

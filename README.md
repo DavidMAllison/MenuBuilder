@@ -17,7 +17,7 @@ A personal meal planning system built around real family constraints — health 
   - **Indian** — Indian Healthy Recipes, Hebbars Kitchen, Chetna Makan, Kannamma Cooks (South Indian/Tamil), Ranveer Brar, Archana's Kitchen
   - **Italian** — Giallo Zafferano, Cucchiaio d'Argento, Memorie di Angelina (Frank Fariello)
   - **Mediterranean** — Mediterranean Living (Bill Bradley, RD), Olive Tomato (Elena Paravantes, MS, RD), Dishing Out Health (Jamie Vespa, MS, RD), The Mediterranean Dish, Feasting at Home
-  - **Sites** — Serious Eats (cached sitemap search). Refuses bursts with 403; at the 30s throttle most fetches succeed (5 of 8 in the Dec 22 2026 test run). Doesn't use the shared healthy keep gate yet.
+  - **Sites** — Serious Eats (cached sitemap search: a slug must hold every ingredient word of the query; method/format words like "skillet" or "soup" only rank). On the shared healthy loop and keep gate since Dec 22 2026. Refuses bursts with 403; at the 30s throttle most fetches succeed.
   - **ATK** (`atk_agent.py`) — America's Test Kitchen via saved favorites collections. Playwright for paywall auth, httpx + cookies for fetches. Pulls "Try Out", "Sunday Dinner", "Dinners" collections; falls back to top-rated. Accessible as `sync_atk_recipes` MCP tool or `python3 atk_agent.py`.
 - **Sunday auto-generation**: launchd cron fires at 9 AM every Sunday, kicks off a guided SMS workflow — collects last-week feedback, schedule changes, and cuisine preferences before proposing candidates
 - **Variety enforcement**: `suggest_meals.py` scores candidates with a soft repeat-protein penalty (no hard cap), a weekly vegetarian night, cuisine family caps (max 2 per family), and new-recipe pressure (at least 1 recipe not cooked in 6+ weeks)
@@ -61,7 +61,7 @@ indian_agent.py               # Indian recipe sources (Indian Healthy Recipes, H
 chef_agent.py                 # Chef recipe sources (Alton Brown, Smitten Kitchen, Chetna Makan, Kenji López-Alt)
 italian_agent.py              # Italian recipe sources (Giallo Zafferano via Playwright, Cucchiaio via httpx -- it refuses headless browsers, Memorie di Angelina)
 mediterranean_agent.py        # Healthy Mediterranean-diet agent: 5 dietitian/Med-specialist sources, honest httpx User-Agent
-sites_agent.py                # Cross-cuisine sites (Serious Eats) -- own loop, uses polite_fetch()
+sites_agent.py                # Cross-cuisine sites (Serious Eats) -- shared run_tool_loop + keep gate
 yt_utils.py                   # Shared YouTube helpers — fetch_transcript(), enrich_recipe_from_transcript(); used by chef_agent and mexican_agent; needs `youtube-transcript-api` (in requirements.txt)
 recipe_source_patterns.md     # Decision tree for adding new recipe sources — five patterns (website, website+video, YT-description, YT-transcript, paywalled) with extraction technique and routing rules
 atk_agent.py                  # America's Test Kitchen — syncs saved ATK collections into recipe_metadata.json (paywall auth via Playwright, httpx for fetches)

@@ -36,7 +36,7 @@ import httpx
 from bs4 import BeautifulSoup
 import anthropic
 
-from agent_common import polite_fetch
+from agent_common import KEEP_RULE, KeepGate, healthy_brief, run_tool_loop
 
 if not os.environ.get("ANTHROPIC_API_KEY"):
     env_path = Path.home() / "projects/personal/sms-assistant/.env"
@@ -153,21 +153,43 @@ def _load_sitemap_recipes(site: dict) -> List[str]:
 
 
 def _search_sitemap(site: dict, query: str, max_results: int) -> List[dict]:
+    """Slugs must contain every ingredient word of the query; cooking-method
+    and dish-format words ("skillet", "roasted", "soup", "tacos") only rank
+    matches higher. Requiring every word (the old rule) returned nothing for
+    most dinner queries ("shrimp skillet", "roasted cod") against a
+    ~1,400-URL sitemap."""
     recipe_urls = _load_sitemap_recipes(site)
-    terms = query.lower().split()
-    results = []
-    for url in recipe_urls:
+    terms = {_stem(t) for t in re.findall(r"[a-z]+", query.lower()) if len(t) > 2 and t not in _QUERY_STOPWORDS}
+    if not terms:
+        return []
+    core = {t for t in terms if t not in _FORMAT_WORDS}
+    scored = []
+    for i, url in enumerate(recipe_urls):
         slug = url.rstrip("/").split("/")[-1]
         # Strip trailing numeric ID and "-recipe" suffix for clean title
         name_part = re.sub(r"-\d+$", "", slug)
         name_part = re.sub(r"-recipe$", "", name_part)
-        slug_text = name_part.replace("-", " ")
-        if all(t in slug_text for t in terms):
-            title = slug_text.title()
-            results.append({"title": title, "url": url})
-            if len(results) >= max_results:
-                break
-    return results
+        stems = {_stem(w) for w in name_part.split("-")}
+        if core and not core <= stems:
+            continue
+        score = len(terms & stems)
+        if score:
+            scored.append((-score, i, name_part.replace("-", " "), url))
+    scored.sort()
+    return [{"title": text.title(), "url": url} for _, _, text, url in scored[:max_results]]
+
+
+def _stem(w: str) -> str:
+    return w[:-1] if len(w) > 3 and w.endswith("s") else w
+
+
+_QUERY_STOPWORDS = {"and", "the", "with", "for", "dish", "main", "recipe", "recipes", "easy", "quick", "dinner", "healthy", "weeknight"}
+# Stemmed. Words that say how a dish is cooked or served, not what's in it.
+_FORMAT_WORDS = {
+    "skillet", "sheet", "pan", "one", "pot", "roasted", "roast", "broiled", "grilled", "baked", "poached",
+    "seared", "braised", "steamed", "stir", "fry", "fried", "soup", "stew", "chili", "curry", "bowl", "salad",
+    "taco", "tacos", "skewer", "packet", "casserole", "minute",
+}
 
 
 # ---------------------------------------------------------------------------
@@ -438,7 +460,14 @@ TOOLS = [
     },
 ]
 
-SYSTEM = f"""You are a recipe finder covering high-quality cross-cuisine recipe sites. Your job is to search for recipes and return what you find — you do NOT save anything. The user decides what to keep.
+_LIGHTER = """  - Serious Eats → roasted, broiled or poached fish with vegetables, shrimp stir-fries and skillets, sheet-pan dinners, bean and lentil stews, turkey meatballs, grain bowls, main-dish salads; skip fried, butter- or cream-heavy, cheese-heavy and red-meat-centered dishes"""
+
+SYSTEM = f"""{healthy_brief(
+    wanted="fish and shrimp, turkey, beans and lentils, sheet-pan and one-pan dinners heavy on vegetables, main-dish salads.",
+    lighter=_LIGHTER,
+)}
+
+You search and fetch recipes from high-quality cross-cuisine recipe sites; you do NOT save anything.
 
 Available sites:
 {_site_list}
@@ -446,12 +475,10 @@ Available sites:
 Rules:
 - Only fetch URLs returned by search_sites. Never guess or construct URLs.
 - If the user names a specific site, pass it as site_name to restrict the search. Otherwise search all sites.
-- If the user asks for a specific cuisine, use your knowledge to search for dish names from that cuisine rather than the cuisine name itself. Example: for "Italian pasta" search for "cacio e pepe", "carbonara", "amatriciana", not "Italian pasta".
-- Aim to find 3-5 valid recipes (with ingredients and instructions) per request. Skip results with errors or missing content.
-- Note the site source and likely cuisine for each recipe in your final summary."""
-
-_CACHED_SYSTEM = [{"type": "text", "text": SYSTEM, "cache_control": {"type": "ephemeral"}}]
-_CACHED_TOOLS = [*TOOLS[:-1], {**TOOLS[-1], "cache_control": {"type": "ephemeral"}}]
+- If the user asks for a specific cuisine, use your knowledge to search for dish names from that cuisine rather than the cuisine name itself. Example: for "Italian" search for "cod livornese", "white bean and escarole soup", not "Italian".
+- Aim for 3-5 valid recipes with full ingredients and instructions per request. A page the site refused (403) won't load on retry -- pick another recipe. Skip results with errors or missing content.
+{KEEP_RULE}
+- In your final summary, note the site source and likely cuisine for each recipe kept."""
 
 
 # ---------------------------------------------------------------------------
@@ -460,87 +487,42 @@ _CACHED_TOOLS = [*TOOLS[:-1], {**TOOLS[-1], "cache_control": {"type": "ephemeral
 
 def run_agent(user_request: str) -> List[dict]:
     global _pw_page
+    gate = KeepGate()
 
-    messages = [{"role": "user", "content": user_request}]
-    print(f"\nSearching: {user_request}\n")
+    def handle(name: str, inp: dict):
+        if name == "search_sites":
+            site_name = inp.get("site_name")
+            label = f"[{site_name}]" if site_name else "[all sites]"
+            print(f"  {label} Searching: {inp['query']!r}")
+            return search_sites(inp["query"], site_name, inp.get("max_results", 8))
+        if name == "fetch_recipe":
+            # run_tool_loop already spaces this through polite_fetch()
+            print(f"  Fetching: {inp['url']}")
+            result = fetch_recipe(inp["url"])
+            if "error" in result:
+                print(f"  Error: {result['error']}")
+                return result
+            time_str = _iso_to_human(result.get("totalTime", ""))
+            result["time"] = time_str
+            print(f"  Got: {result.get('title', 'unknown')}" + (f" ({time_str})" if time_str else ""))
+            if result.get("ingredients") and result.get("instructions"):
+                result["source"] = _source_label(result["url"], result.get("site", ""))
+                gate.stage(result)
+            return result
+        return None
 
-    found_recipes = []
-    needs_playwright = any(s["access"] == "playwright" for s in SITES)
-
-    def _run_loop():
-        while True:
-            response = client.messages.create(
-                model="claude-opus-4-7",
-                max_tokens=4096,
-                thinking={"type": "adaptive"},
-                system=_CACHED_SYSTEM,
-                tools=_CACHED_TOOLS,
-                messages=messages,
-            )
-
-            if response.stop_reason == "end_turn":
-                for block in response.content:
-                    if hasattr(block, "text") and block.text:
-                        print(block.text)
-                break
-
-            if response.stop_reason != "tool_use":
-                print(f"Unexpected stop reason: {response.stop_reason}")
-                break
-
-            messages.append({"role": "assistant", "content": response.content})
-            tool_results = []
-
-            for block in response.content:
-                if block.type != "tool_use":
-                    continue
-
-                name, inp = block.name, block.input
-
-                if name == "search_sites":
-                    site_name = inp.get("site_name")
-                    label = f"[{site_name}]" if site_name else "[all sites]"
-                    print(f"  {label} Searching: {inp['query']!r}")
-                    result = search_sites(inp["query"], site_name, inp.get("max_results", 8))
-                    print(f"  Found {len(result)} result(s)")
-
-                elif name == "fetch_recipe":
-                    print(f"  Fetching: {inp['url']}")
-                    result = polite_fetch(inp["url"], fetch_recipe)
-                    if "error" in result:
-                        print(f"  Error: {result['error']}")
-                    else:
-                        time_str = _iso_to_human(result.get("totalTime", ""))
-                        result["time"] = time_str
-                        title = result.get("title", "unknown")
-                        print(f"  Got: {title}" + (f" ({time_str})" if time_str else ""))
-                        if result.get("ingredients") and result.get("instructions"):
-                            result["source"] = _source_label(result["url"], result.get("site", ""))
-                            found_recipes.append(result)
-
-                else:
-                    result = {"error": f"Unknown tool: {name}"}
-
-                tool_results.append({
-                    "type": "tool_result",
-                    "tool_use_id": block.id,
-                    "content": json.dumps(result),
-                })
-
-            messages.append({"role": "user", "content": tool_results})
-
-    if needs_playwright:
+    if any(s["access"] == "playwright" for s in SITES):
         from playwright.sync_api import sync_playwright
         with sync_playwright() as pw:
             browser = pw.chromium.launch(headless=True)
             _pw_page = browser.new_page()
             try:
-                _run_loop()
+                found_recipes = run_tool_loop(client, SYSTEM, TOOLS, user_request, handle, gate)
             finally:
                 browser.close()
                 _pw_page = None
     else:
-        _run_loop()
+        found_recipes = run_tool_loop(client, SYSTEM, TOOLS, user_request, handle, gate)
 
     existing = []
     if RESULTS_PATH.exists():
