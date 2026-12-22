@@ -3866,6 +3866,7 @@ def _decline_removed(before: dict, after: dict) -> list:
     return keys
 
 
+@mcp.tool()
 def handle_partner_reply(reply: str) -> dict:
     """
     Process the partner's reply to the proposed menu.

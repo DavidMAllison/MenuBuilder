@@ -6,7 +6,7 @@ Usage:
     python3 send_menu_partner.py --meals '[{"day": "Mon 5/19", "recipe": "Korean Chicken Bulgogi"}, ...]'
 
 Writes to Keanu's outbox (triggers the iMessage) and drops a pending flag file.
-Keanu captures the partner's reply and writes it to menu_feedback_response.json.
+Keanu routes the partner's reply to the MCP server's handle_partner_reply.
 MenuBuilder deletes the pending file once the menu is confirmed.
 """
 

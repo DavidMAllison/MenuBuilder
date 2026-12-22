@@ -181,7 +181,7 @@ When adding a new chef or recipe site, consult **`recipe_source_patterns.md`** i
 - **To start**: `cd /Users/Shared/sms-assistant && ./start.sh`
 - **Guardrails**: Phone number whitelist in `config/settings.yaml`. System prompt in `system_prompts/menu.txt`. Neither can be changed via SMS.
 - **Feedback queue**: Keanu writes recipe feedback to `/Users/Shared/cooking-state/feedback_queue.json`. Drained into `feedback_current.json` by `process_feedback_queue.py`, run at the start of each menu workflow (step 0) AND hourly via the `com.menubuilder.feedbacksync` LaunchAgent -- keeps SMS feedback in sync with any feedback given directly in a session, rather than sitting in the queue until Sunday. The hourly sync only drains the queue; it does not apply feedback to `recipe_metadata.json` -- that still happens at the Sunday review step per the rules below.
-- **Menu approval**: After sending the weekly menu via `send_menu_partner.py`, Keanu captures the partner's reply and writes it to `/Users/Shared/sms-assistant/menu_feedback_response.json`. MenuBuilder reads this file after approval.
+- **Menu approval**: `approve_menu` sends the weekly menu and writes `/Users/Shared/sms-assistant/menu_feedback_pending.json`. Keanu gates on `classify_partner_reply`, then passes the partner's reply to `handle_partner_reply` through its MenuBuilder bridge.
 
 ## Meal Plan Generation Rules
 
@@ -233,9 +233,9 @@ When adding a new chef or recipe site, consult **`recipe_source_patterns.md`** i
    - **Budget context**: `suggest_meals.py` already prints this (`BUDGET: ...`) — no separate file read needed. If `suggested_weekly_spend` is low (tight week), prioritize inventory-heavy meals and avoid recipes that require many fresh or specialty ingredients. Mention the budget posture to the user before proposing candidates. (Source file: `/Users/Shared/grocery/grocery_budget_status.json`.)
    - **Thin pool check**: If fewer than 5 candidates or the list is weak on variety, mention it and ask: "The idea pool is light on [cuisine] — want me to run an agent to add some options before we pick?" Do NOT run agents silently or by default. Agents are outside the workflow; they add latency and return unclassified recipes that need metadata before they can be scored.
 4. **Propose recipe names only** -- before presenting, verify the 7-meal list against the Variety Rules below (max 2 per cuisine family, at least 1 newer recipe, salmon at most once). Adjust candidates if needed, then present. Let user approve/swap before generating.
-5. **Send to the partner** -- `python3 ~/projects/personal/MenuBuilder/send_menu_partner.py` (day + meal name, each followed by its recipe link).
+5. **Send to the partner** -- call `approve_menu` (MCP). It runs `send_menu_partner.py`, which texts her via Keanu (day + meal name, each followed by its recipe link) and writes `menu_feedback_pending.json`.
    - **SMS link rule**: before the plan is finalized, every recipe name in a text is followed by its recipe URL. Once finalized, the text is only `Plan ready! <review_ui_base_url>` to David and the partner -- the site already lists the week's plan, so no day list or per-recipe links. Note: the site (`.local`) only works on home wifi; Cloudflare Tunnel fix on hold.
-6. **The partner approves** -- wait for her reply in `/Users/Shared/sms-assistant/menu_feedback_response.json`. Apply any changes.
+6. **The partner approves** -- her SMS reply is routed by Keanu to `handle_partner_reply`. If the reply comes to you in the session instead, call `handle_partner_reply(reply)` (use `classify_partner_reply` first if it may not be a menu answer). Swaps re-send the menu; approval writes the plan files and launches the apps, so steps 7-8 normally happen automatically.
 7. **Generate meal plan** -- save `mealplan_YYYY-MM-DD.json` + `shopping_YYYY-MM-DD.csv`
 8. **Run apps** -- `open /Applications/WeeklyShoppingList.app` then `open /Applications/WeeklyMealCalendar.app`
 9. **Send prep guide** -- via Keanu
