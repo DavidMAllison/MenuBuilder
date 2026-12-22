@@ -80,7 +80,7 @@ def _ld_image(item: dict) -> str:
 
 # --- Tool implementations ---
 
-_SKIP_URL_PATTERNS = ("episode", "/season-", "book", "event", "award", "nominated", "james-beard")
+_SKIP_URL_PATTERNS = ("episode", "/season-", "/series/", "/collection/", "book", "event", "award", "nominated", "james-beard")
 _CLAUDIA_CHANNEL_ID = "UC0tVWRw4aNoVqXaobA8E_Ig"
 _RANCHO_CHANNEL_ID  = "UCJjyyWFwUIOfKhb35WgCqVg"
 _MEXICAN_KEYWORDS = (

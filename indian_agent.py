@@ -574,17 +574,15 @@ def fetch_recipe(url: str) -> dict:
 
             return result
 
-    # Fallback: Chetna Makan HTML scraper. chef_agent's parser reads her
-    # current "<strong>Ingredients</strong> / <strong>Method</strong>" layout
-    # (and finds her YouTube video); the older parser below returned no
-    # ingredients on current posts (Dec 2026), so it's only a fallback now.
+    # Fallback: Chetna Makan HTML scraper. chef_agent's parser reads both of
+    # her layouts -- the current "<strong>Ingredients</strong> / Method" one
+    # and, through _fetch_chetna_html above, older posts -- and finds her video.
     if "chetnamakan.co.uk" in url:
         from chef_agent import _fetch_chetnamakan
         result = _fetch_chetnamakan(url, soup)
         if result.get("ingredients") and result.get("instructions"):
             result["cuisine"] = result.get("cuisine") or "Indian"
-            return result
-        return _fetch_chetna_html(soup, url)
+        return result
 
     title_el = soup.find("h1")
     return {

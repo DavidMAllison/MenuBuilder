@@ -144,6 +144,9 @@ def fetch_transcript(video_id: str) -> str | None:
     try:
         from youtube_transcript_api import YouTubeTranscriptApi, NoTranscriptFound
     except ImportError:
+        # Missing from .venv until Dec 2026, which silently broke every
+        # transcript-only YouTube source (Kenji, Rancho Gordo).
+        print("  [!] youtube-transcript-api not installed -- no transcripts (pip install -r requirements.txt)")
         return None
 
     try:

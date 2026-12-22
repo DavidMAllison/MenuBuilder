@@ -136,7 +136,28 @@ def search_feastingathome(query: str, max_results: int = 10) -> list[dict]:
 
 
 def search_mediterranean_living(query: str, max_results: int = 10) -> list[dict]:
-    return _wp_search("www.mediterraneanliving.com", query, max_results)
+    # Its /?s= page has no result links in the server HTML (Dec 2026: 0 hits
+    # for everything); the WordPress REST API still searches.
+    try:
+        r = httpx.get(
+            "https://www.mediterraneanliving.com/wp-json/wp/v2/posts",
+            params={"search": query, "per_page": max_results * 2, "_fields": "title,link"},
+            headers=HEADERS, timeout=15, follow_redirects=True,
+        )
+        posts = r.json()
+    except Exception as e:
+        return [{"error": str(e)}]
+    if not isinstance(posts, list):
+        return [{"error": f"unexpected response ({r.status_code})"}]
+    results = []
+    for post in posts:
+        title = BeautifulSoup(post.get("title", {}).get("rendered", ""), "html.parser").get_text(" ", strip=True)
+        link = post.get("link", "")
+        if title and link and is_recipe_title(title):
+            results.append({"title": title, "url": link})
+            if len(results) >= max_results:
+                break
+    return results
 
 
 def search_olivetomato(query: str, max_results: int = 10) -> list[dict]:

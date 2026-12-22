@@ -36,7 +36,7 @@ NOT_A_RECIPE = re.compile(
 # Site navigation and archive pages that WordPress search pages link to.
 SKIP_PATH = re.compile(
     r"/(?:category|tag|author|page|recipe-index|recipes|index|about[^/]*|contact[^/]*|feed|glossary)/?(?:$|[?#])"
-    r"|/(?:category|tag|author|page)/",
+    r"|/(?:category|tag|author|page|collection)/",
     re.IGNORECASE,
 )
 _MIN_TITLE = 8  # "Recipes", "About", "Feed", "Contact" and similar

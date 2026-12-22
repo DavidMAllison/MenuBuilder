@@ -319,7 +319,13 @@ def _fetch_chetnamakan(url: str, soup: BeautifulSoup) -> dict:
                 if line and line != "Method":
                     instructions.append(line)
 
-    if not ingredients:
+    if not ingredients or not instructions:
+        # Older posts use a different layout; indian_agent's parser reads it.
+        from indian_agent import _fetch_chetna_html
+        result = _fetch_chetna_html(soup, url)
+        if result.get("ingredients") and result.get("instructions"):
+            result["video_url"] = _search_chetna_youtube(result.get("title") or title)
+            return result
         return {"error": "No ingredients found", "url": url}
 
     return {
