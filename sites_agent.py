@@ -36,6 +36,8 @@ import httpx
 from bs4 import BeautifulSoup
 import anthropic
 
+from agent_common import polite_fetch
+
 if not os.environ.get("ANTHROPIC_API_KEY"):
     env_path = Path.home() / "projects/personal/sms-assistant/.env"
     if env_path.exists():
@@ -504,7 +506,7 @@ def run_agent(user_request: str) -> List[dict]:
 
                 elif name == "fetch_recipe":
                     print(f"  Fetching: {inp['url']}")
-                    result = fetch_recipe(inp["url"])
+                    result = polite_fetch(inp["url"], fetch_recipe)
                     if "error" in result:
                         print(f"  Error: {result['error']}")
                     else:

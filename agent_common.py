@@ -13,6 +13,9 @@ of that fix every cuisine agent now uses:
                      model keeps are returned and queued. Before this every
                      successful fetch reached the menu site's New view, even
                      ones the model itself had rejected.
+  polite_fetch()     spaces requests to each site and never refetches a URL
+                     that was refused this run (Dec 22 2026: Serious Eats and
+                     Smitten Kitchen 403 bursts but serve one page every 30s).
 
 Each agent keeps its own sources, extractors and per-cuisine "lighter dishes"
 guidance -- only the shared rules live here.
@@ -20,10 +23,48 @@ guidance -- only the shared rules live here.
 
 import json
 import re
+import threading
+import time
+from urllib.parse import urlparse
 
 from healthy_swaps import MED_RUBRIC
 
 AGENT_MODEL = "claude-sonnet-5-5"
+
+# Seconds between requests to one site. Agents run in parallel threads, so
+# the clock is shared across them. Nothing here is real time -- the Saturday
+# batch can afford to wait.
+FETCH_GAP_DEFAULT = 5
+FETCH_GAP = {"seriouseats.com": 30, "smittenkitchen.com": 30}
+
+_fetch_lock = threading.Lock()
+_next_slot: dict[str, float] = {}   # domain -> earliest time of its next request
+_refused: dict[str, dict] = {}      # url -> error, for 403/429 this run
+
+
+def _domain(url: str) -> str:
+    return (urlparse(url).hostname or "").removeprefix("www.")
+
+
+def polite_fetch(url: str, fetch) -> dict:
+    """fetch(url), after waiting out this site's gap. A URL the site refused
+    (403/429) earlier in the run returns that error again without a request,
+    so the model moves on instead of retrying."""
+    if url in _refused:
+        return _refused[url]
+    domain = _domain(url)
+    gap = FETCH_GAP.get(domain, FETCH_GAP_DEFAULT)
+    with _fetch_lock:
+        now = time.monotonic()
+        slot = max(now, _next_slot.get(domain, 0.0))
+        _next_slot[domain] = slot + gap
+    if slot > now:
+        time.sleep(slot - now)
+    result = fetch(url)
+    err = str(result.get("error", "")) if isinstance(result, dict) else ""
+    if "403" in err or "429" in err:
+        _refused[url] = {**result, "error": f"{err.splitlines()[0]} -- the site refused this page; don't retry it, pick another recipe"}
+    return result
 
 # Titles that are articles or round-ups, not one recipe -- fetching them finds
 # no Recipe schema and wastes a turn ("15 Easy Baked Salmon Recipes", "The
@@ -181,7 +222,10 @@ def run_tool_loop(client, system: str, tools: list, user_request: str, handle, g
                 result = gate.keep(inp.get("url", ""))
             else:
                 try:
-                    result = handle(name, inp)
+                    if inp.get("url"):
+                        result = polite_fetch(inp["url"], lambda _u: handle(name, inp))
+                    else:
+                        result = handle(name, inp)
                 except Exception as e:  # one bad page shouldn't end the run
                     result = {"error": f"{type(e).__name__}: {e}"}
                 if result is None:
