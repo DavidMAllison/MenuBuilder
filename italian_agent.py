@@ -8,7 +8,7 @@ and converted -- fetched-but-rejected ones cost nothing more.
 
 Sources:
   - giallozafferano.com   (English, Playwright, ld+json)
-  - cucchiaio.it          (Italian content → Haiku translation, Playwright fetch, sitemap search)
+  - cucchiaio.it          (Italian content → Haiku translation, httpx fetch, sitemap search)
   - memoriediangelina.com (English, httpx, WP REST search, WPRM HTML, Roman/Southern Italian focus)
 
 Usage:
@@ -165,7 +165,7 @@ def fetch_giallozafferano(url: str) -> dict:
 
 
 # ---------------------------------------------------------------------------
-# Cucchiaio d'Argento (cucchiaio.it) — sitemap search, Playwright fetch, Italian → translated
+# Cucchiaio d'Argento (cucchiaio.it) — sitemap search, httpx fetch, Italian → translated
 # ---------------------------------------------------------------------------
 
 def _get_cucchiaio_urls() -> list[str]:
@@ -201,35 +201,60 @@ def search_cucchiaio(query: str, max_results: int = 8) -> list[dict]:
 
 
 def fetch_cucchiaio(url: str) -> dict:
-    """Fetch a cucchiaio.it recipe page via Playwright and extract Italian content."""
+    """Fetch a cucchiaio.it recipe page with httpx and extract Italian content.
+
+    Dec 2026: Akamai answers headless Playwright with "Access Denied" but
+    serves httpx. Ingredients are only reliable in ld+json (the old
+    .c-recipe__list2 list is gone) and ld+json has no recipeInstructions.
+    Newer recipes have numbered .c-recipe-procedure__content steps; older
+    ones one prose PROCEDIMENTO block, split on its <br><br> breaks.
+    """
     try:
-        _pw_page.goto(url)
-        _pw_page.wait_for_load_state("domcontentloaded")
-        data = _pw_page.evaluate("""() => {
-            const title = (document.querySelector('h1') || {}).textContent?.trim() || '';
-            const ings = [...document.querySelectorAll('.c-recipe__list2 li')]
-                .map(el => el.textContent.trim()).filter(Boolean);
-            const steps = [...document.querySelectorAll('.recipe_procedures')]
-                .map(el => el.textContent.trim())
-                .filter(s => !s.includes('{') && !s.includes('position:') && s.length > 20)
-                .map(s => s.replace(/^\\d+\\s*/, '').trim());
-            const image = document.querySelector('meta[property="og:image"]')?.content || '';
-            return { title, ings, steps, image };
-        }""")
+        with httpx.Client(timeout=20, follow_redirects=True) as http:
+            resp = http.get(url, headers=HEADERS)
+            resp.raise_for_status()
     except Exception as e:
         return {"error": str(e), "url": url}
 
-    if not data.get("ings") or not data.get("steps"):
+    soup = BeautifulSoup(resp.text, "html.parser")
+    clean = lambda s: re.sub(r"\s+", " ", s).strip()  # noqa: E731
+
+    ings = []
+    for script in soup.find_all("script", type="application/ld+json"):
+        try:
+            data = json.loads(script.string or "")
+        except (json.JSONDecodeError, TypeError):
+            continue
+        items = data if isinstance(data, list) else data.get("@graph", [data]) if isinstance(data, dict) else []
+        recipe = next((x for x in items if isinstance(x, dict) and "Recipe" in str(x.get("@type"))), None)
+        if recipe and recipe.get("recipeIngredient"):
+            ings = [clean(html_lib.unescape(str(i))) for i in recipe["recipeIngredient"]]
+            break
+    ings = [i for i in ings if i]
+
+    steps = [clean(el.get_text(" ")) for el in soup.select(".c-recipe-procedure__content")]
+    steps = [s for s in steps if len(s) > 20]
+    if not steps:
+        block = soup.select_one(".simple-procedure-par-container .c-typo1--body1:not(.mb-f15)")
+        if block:
+            for br in block.find_all("br"):
+                br.replace_with("\n")
+            steps = [clean(p) for p in re.split(r"\n\s*\n", block.get_text())]
+            steps = [s for s in steps if len(s) > 20]
+
+    if not ings or not steps:
         return {"error": "Could not extract recipe content from cucchiaio.it", "url": url}
 
+    h1 = soup.find("h1")
+    og = soup.find("meta", property="og:image")
     return {
         "url": url,
-        "title": data["title"],
-        "ingredients": data["ings"],
-        "instructions": data["steps"],
+        "title": clean(h1.get_text()) if h1 else "",
+        "ingredients": ings,
+        "instructions": steps,
         "cuisine": "Italian",
         "language": "it",  # flagged for batch translation after agent loop
-        "image": data.get("image", ""),
+        "image": og.get("content", "") if og else "",
     }
 
 
